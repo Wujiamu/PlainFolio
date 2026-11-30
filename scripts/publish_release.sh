@@ -10,8 +10,9 @@
 #   scripts/publish_release.sh                    # 真实发布
 #   scripts/publish_release.sh --video path.mp4   # 指定视频（默认取 demo-video/out/）
 #   scripts/publish_release.sh --video none       # 本次不带视频
+#   scripts/publish_release.sh --video-only       # 跳过 CI（标签推送已触发构建），只补传视频与指纹
 #
-# 前置：gh 已登录且具备 repo 权限；videos 与安装包均由本机或 CI 产出。
+# 前置：gh 已登录且具备 repo 权限；视频与安装包均由本机或 CI 产出。
 
 set -euo pipefail
 
@@ -20,6 +21,7 @@ WORKFLOW="release-installers.yml"
 DEFAULT_VIDEO="demo-video/out/legal-workbench-demo-1080p60.mp4"
 
 DRY_RUN=0
+VIDEO_ONLY=0
 VIDEO="$DEFAULT_VIDEO"
 VERSION=""
 TIMEOUT_MIN=45
@@ -27,10 +29,11 @@ TIMEOUT_MIN=45
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) DRY_RUN=1; shift ;;
+    --video-only) VIDEO_ONLY=1; shift ;;
     --video) VIDEO="$2"; shift 2 ;;
     --version) VERSION="$2"; shift 2 ;;
     --timeout-min) TIMEOUT_MIN="$2"; shift 2 ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
     *) echo "未知参数：$1" >&2; exit 2 ;;
   esac
 done
@@ -116,7 +119,9 @@ fi
 # --- 3. 触发 CI 构建并发布（安装包 + 示例案卷 + 校验文件）---------------------
 log ""
 log "步骤 1/3：触发 ${WORKFLOW}（构建双端安装包、打包示例案卷、创建 Release）"
-if [[ $DRY_RUN -eq 1 ]]; then
+if [[ $VIDEO_ONLY -eq 1 ]]; then
+  log "  已按 --video-only 跳过：假定标签推送或既有 run 已完成构建与发布"
+elif [[ $DRY_RUN -eq 1 ]]; then
   log "  [dry-run] gh workflow run $WORKFLOW --repo $REPO -f version=$VERSION -f publish_release=true"
 else
   BEFORE="$(gh run list --repo "$REPO" --workflow "$WORKFLOW" --limit 1 --json databaseId --jq '.[0].databaseId // 0')"
