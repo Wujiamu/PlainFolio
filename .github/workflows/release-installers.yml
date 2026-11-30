@@ -392,10 +392,54 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download installer artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-assets
+
+      - name: Package sample dossier
+        env:
+          VERSION: ${{ needs.build-windows.outputs.version }}
+        run: |
+          # 面向不会用 GitHub 的用户：把虚构示例案卷打成可直接解压的 ZIP 附件。
+          # 必须用 Python zipfile 打包：Linux/macOS 的 zip 命令不写 UTF-8 标志，
+          # Windows 资源管理器解压后中文文件名会乱码。
+          python3 - <<'PYEOF'
+          import os
+          import pathlib
+          import zipfile
+
+          version = os.environ["VERSION"]
+          src = pathlib.Path("acceptance_simulation/dossier")
+          out = pathlib.Path(f"示例案卷-{version}.zip")
+          readme = (
+              "素章 · PlainFolio 示例案卷（虚构）\n\n"
+              "本压缩包内为 10 份虚构案件材料，仅用于熟悉软件操作，不包含任何真实案件信息。\n\n"
+              "使用步骤：\n"
+              "1. 打开素章，新建一个案件（例如「示例案卷」）。\n"
+              "2. 进入该案件的材料页，把「案卷材料」文件夹里的文件全部上传。\n"
+              "3. 等后台识别完成后，试着按金额或关键词检索、整理主体关系与证据目录。\n"
+              "4. 最后点「一键装卷（ZIP）」，看看产出的合订 PDF 与网上立案分包。\n\n"
+              "全部材料均带 TEST-ONLY 标记，请勿当作真实证据使用。\n"
+          )
+
+          with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+              # 目录条目也写入，便于解压后直接看到层级
+              zf.writestr("示例案卷/", "")
+              zf.writestr("示例案卷/怎么用.txt", readme)
+              for path in sorted(src.rglob("*")):
+                  if "__pycache__" in path.parts:
+                      continue
+                  arc = "示例案卷/案卷材料/" + path.relative_to(src).as_posix()
+                  if path.is_dir():
+                      zf.writestr(arc + "/", "")
+                  else:
+                      zf.write(path, arc)
+          print(f"packaged {out} ({out.stat().st_size} bytes)")
+          PYEOF
 
       - name: Combine checksums and publish Release
         env:
@@ -407,15 +451,18 @@ jobs:
           mkdir -p upload
           cp "release-assets/plainfolio-windows-x64/$WIN_EXE" upload/
           cp "release-assets/plainfolio-macos-arm64/$MAC_DMG" upload/
+          cp 示例案卷-*.zip upload/
           (
             cd upload
-            sha256sum "$WIN_EXE" "$MAC_DMG" > SHA256SUMS.txt
+            sha256sum * > SHA256SUMS.txt
           )
           cat upload/SHA256SUMS.txt
+          ASSETS=(upload/*)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "upload/$WIN_EXE" "upload/$MAC_DMG" "upload/SHA256SUMS.txt" --clobber
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
           else
-            gh release create "$TAG" "upload/$WIN_EXE" "upload/$MAC_DMG" "upload/SHA256SUMS.txt" \
+            gh release create "$TAG" "${ASSETS[@]}" \
               --title "PlainFolio $TAG" \
               --generate-notes
           fi
+

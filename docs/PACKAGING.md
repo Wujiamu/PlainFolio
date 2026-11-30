@@ -203,6 +203,26 @@ signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 PlainFolio
 - 未签名的 `.exe` 会触发 SmartScreen「未知发布者」；EV/OV 证书可减少提示。
 - 安装包与内嵌的 `PlainFolio.exe` 都应签名。
 
+### 7.1 发布到 GitHub Releases
+
+发布用 `scripts/publish_release.sh`，一条命令完成「触发 CI 构建 → 等待发布 → 补传演示视频 → 补录校验指纹」：
+
+```bash
+scripts/publish_release.sh --dry-run     # 先看计划，不做任何写操作
+scripts/publish_release.sh               # 真实发布
+scripts/publish_release.sh --video none  # 本次不带演示视频
+```
+
+| 步骤 | 由谁完成 | 产出附件 |
+|---|---|---|
+| CI `release-installers.yml`（`publish_release=true`） | GitHub Actions | `PlainFolio-Setup-<版本>-x64.exe`、`PlainFolio-<版本>-macos-arm64.dmg`、`示例案卷-<版本>.zip`、`SHA256SUMS.txt` |
+| 本机补传 | `publish_release.sh` | `素章-演示视频-1080p60.mp4`，并把其 sha256 追加进 `SHA256SUMS.txt` |
+
+- **演示视频不入库**：`demo-video/` 在 `.gitignore` 中，渲染产物只随 Release 分发。需要重新渲染时执行 `cd demo-video && npm ci && npm run render`。
+- **示例案卷由 CI 打包**：产物必须用 Python `zipfile` 生成，`zip` 命令在 Linux/macOS 下不写 UTF-8 标志，Windows 资源管理器解压后中文名会乱码。
+- **标签必须与源码同源**：`gh release create` 会复用已存在的标签，而 CI 始终从当前 `main` 构建。若标签落后于 `main`，发布前先 `git tag -f v<版本> <sha> && git push -f origin v<版本>`；脚本会在标签与 HEAD 不一致时停下并要求确认。
+- **附件体积上限**：GitHub 单个附件 2 GB，脚本会提前拦截；Release 资产总量建议控制在 2 GB 以内。
+
 ## 8. 实机验收自检清单（**待执行**）
 
 > 本轮未执行以下任何一项。执行时请记录日期、机器、macOS/Windows 版本与构建机架构。

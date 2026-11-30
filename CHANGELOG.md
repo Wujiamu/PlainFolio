@@ -1,5 +1,19 @@
 # 变更记录
 
+## 2026-11-29 · README 下载引导与示例案卷打包（`v0.1.0` + `0009_case_metadata` · 零迁移）
+
+- **背景**：README 面向不会用 GitHub 的律师群体，但全文没有任何 `.exe` / `.dmg` 下载入口，只有「交给 AI Agent 部署」与「自己开终端」两条路；虚构示例案卷也只以仓库相对路径出现，安装包用户无法取得。
+- **README 补充（仅新增，未改动原有内容）**：
+  - 顶部「数据只留在你自己的电脑里」之后新增 **「不想碰代码？直接下载安装包」** 一节，给出 [最新发布页](https://github.com/Wujiamu/PlainFolio/releases/latest) 链接、双端文件名对照表、未签名安装包的首启放行步骤（macOS 右键打开 / Windows SmartScreen「仍要运行」）、`SHA256SUMS.txt` 校验提示与数据目录位置。
+  - 「首次在本机安装准备」节首加一行跳转说明：已用安装包的用户可整段跳过，源码部署保留给 Intel Mac / Linux / 自定义模块。
+  - 「建议先用内置虚拟案卷试用一遍」拆为「用安装包的用户」与「用源码部署的用户」两条，前者指向发布页的 `示例案卷-0.1.0.zip`。
+- **CI 发布任务补充**（[release-installers.yml](.github/workflows/release-installers.yml)）：`publish-release` 增加 checkout 与示例案卷打包步骤，产出 `示例案卷-<版本>.zip`（10 份虚构材料 + 「怎么用.txt」四步引导），与 `.exe` / `.dmg` 一并上传并由 `sha256sum *` 生成 `SHA256SUMS.txt`。
+  - 打包使用 Python `zipfile` 而非 `zip` 命令：后者在 macOS/Linux 不写 UTF-8 标志，Windows 资源管理器解压后中文文件名乱码。已实测产物 16 条目全部带 UTF-8 标志、11 个文件齐全。
+- **验证**：`tests/test_repo_hygiene.py` + `tests/test_packaging_runtime.py` **47 passed**；工作流 YAML 解析通过；打包与校验脚本在隔离目录按 GitHub Actions 同序实跑（含 `sha256sum *` 与 4 个附件清单）通过。
+- **未做（按用户裁定）**：本轮不发布 Release。GitHub Releases 当前为空，11-27 CI 产物仅在 Actions artifacts 内（需登录、90 天过期）；README 的下载入口要等真机验收后再随发布生效。
+- **演示视频上 Release 的路径已就绪**（同日追加）：新增 [publish_release.sh](scripts/publish_release.sh)，一条命令完成「触发 CI 构建并发布 → 补传演示视频 → 把视频 sha256 追加进 `SHA256SUMS.txt`」，支持 `--dry-run` / `--video none`；标签与 HEAD 不一致时中止并要求确认。README 第 151 行的视频链接同步写明文件名与规格。详见 [PACKAGING.md 7.1](docs/PACKAGING.md)。视频（150 秒 / 1920×1080 / 60fps / H.264+AAC / 40 MB）仍在本地 `demo-video/out/`，随明天发布一并上传。
+- **注意**：`gh` 当前凭据已失效（`gh auth status` 报 token invalid），发布前需先 `gh auth login`。
+
 ## 2026-11-27 · 模块化拆分与按需分发架构（`v0.1.0` + `0009_case_metadata` · 零迁移已验收封板）
 
 - **版本基线与定位**：零数据库迁移（维持 `0009_case_metadata`）；保持完整离线工作台、PG18 底座及 `cd backend && uv sync --locked` 体验不变，同时面向已有自定义工作流/Agent 的律师拆出可独立选装的零数据库内核包与插件。关联变更单见 [20261127-模块化拆分与按需分发架构](docs/archive/changes/20261127-模块化拆分与按需分发架构.md)。

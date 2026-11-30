@@ -49,6 +49,12 @@ demo-video/
 docs/backups/
 docs/reports/
 
+# 宣传与自媒体素材（小红书 / 公众号文案、配图、视频，只留本机，不入公开仓库）
+xhs-visuals/
+wechat-article/
+/*.docx
+~$*.docx
+
 # 测试与验收临时产物
 .pytest_cache/
 htmlcov/
