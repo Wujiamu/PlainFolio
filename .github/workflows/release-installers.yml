@@ -405,8 +405,11 @@ jobs:
           VERSION: ${{ needs.build-windows.outputs.version }}
         run: |
           # 面向不会用 GitHub 的用户：把虚构示例案卷打成可直接解压的 ZIP 附件。
-          # 必须用 Python zipfile 打包：Linux/macOS 的 zip 命令不写 UTF-8 标志，
-          # Windows 资源管理器解压后中文文件名会乱码。
+          # 两个约束，都踩过：
+          #   1. 必须用 Python zipfile 打包：Linux/macOS 的 zip 命令不写 UTF-8 标志，
+          #      Windows 资源管理器解压后中文文件名会乱码（包内文件名可以是中文）；
+          #   2. 附件名必须全 ASCII：GitHub 会在上传时剥离非 ASCII 字符，
+          #      「示例案卷-0.1.0.zip」会被存成「-0.1.0.zip」。
           python3 - <<'PYEOF'
           import os
           import pathlib
@@ -414,7 +417,7 @@ jobs:
 
           version = os.environ["VERSION"]
           src = pathlib.Path("acceptance_simulation/dossier")
-          out = pathlib.Path(f"示例案卷-{version}.zip")
+          out = pathlib.Path(f"PlainFolio-Sample-Case-{version}.zip")
           readme = (
               "素章 · PlainFolio 示例案卷（虚构）\n\n"
               "本压缩包内为 10 份虚构案件材料，仅用于熟悉软件操作，不包含任何真实案件信息。\n\n"
@@ -451,7 +454,7 @@ jobs:
           mkdir -p upload
           cp "release-assets/plainfolio-windows-x64/$WIN_EXE" upload/
           cp "release-assets/plainfolio-macos-arm64/$MAC_DMG" upload/
-          cp 示例案卷-*.zip upload/
+          cp PlainFolio-Sample-Case-*.zip upload/
           (
             cd upload
             sha256sum * > SHA256SUMS.txt

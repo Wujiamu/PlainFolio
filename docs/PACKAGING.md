@@ -215,9 +215,10 @@ scripts/publish_release.sh --video none  # 本次不带演示视频
 
 | 步骤 | 由谁完成 | 产出附件 |
 |---|---|---|
-| CI `release-installers.yml`（`publish_release=true`） | GitHub Actions | `PlainFolio-Setup-<版本>-x64.exe`、`PlainFolio-<版本>-macos-arm64.dmg`、`示例案卷-<版本>.zip`、`SHA256SUMS.txt` |
-| 本机补传 | `publish_release.sh` | `素章-演示视频-1080p60.mp4`，并把其 sha256 追加进 `SHA256SUMS.txt` |
+| CI `release-installers.yml`（`publish_release=true`） | GitHub Actions | `PlainFolio-Setup-<版本>-x64.exe`、`PlainFolio-<版本>-macos-arm64.dmg`、`PlainFolio-Sample-Case-<版本>.zip`、`SHA256SUMS.txt` |
+| 本机补传 | `publish_release.sh` | `PlainFolio-Demo-1080p60.mp4`，并把其 sha256 追加进 `SHA256SUMS.txt` |
 
+- **附件名必须全 ASCII**：GitHub 上传时会剥离非 ASCII 字符——`示例案卷-0.1.0.zip` 会被存成 `-0.1.0.zip`（已在真实 Release 上实测）。包内文件名仍用中文，只约束附件名。
 - **演示视频不入库**：`demo-video/` 在 `.gitignore` 中，渲染产物只随 Release 分发。需要重新渲染时执行 `cd demo-video && npm ci && npm run render`。
 - **示例案卷由 CI 打包**：产物必须用 Python `zipfile` 生成，`zip` 命令在 Linux/macOS 下不写 UTF-8 标志，Windows 资源管理器解压后中文名会乱码。
 - **标签必须与源码同源**：`gh release create` 会复用已存在的标签，而 CI 始终从当前 `main` 构建。若标签落后于 `main`，发布前先 `git tag -f v<版本> <sha> && git push -f origin v<版本>`；脚本会在标签与 HEAD 不一致时停下并要求确认。

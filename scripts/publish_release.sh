@@ -155,8 +155,9 @@ log "步骤 3/3：上传演示视频到 Release"
 if [[ "$VIDEO" == "none" ]]; then
   log "  已按 --video none 跳过"
 else
-  # 附件名与 README 里写的文件名保持一致；gh 只按本地文件名上传，故先复制改名
-  ASSET_NAME="素章-演示视频-1080p60.mp4"
+  # 附件名必须全 ASCII：GitHub 上传时会剥离非 ASCII 字符
+  #（「素章-演示视频-1080p60.mp4」会被存成「-1080p60.mp4」，已实测）。
+  ASSET_NAME="PlainFolio-Demo-1080p60.mp4"
   STAGE_DIR="$(mktemp -d)"
   trap 'rm -rf "$STAGE_DIR"' EXIT
   cp "$VIDEO" "$STAGE_DIR/$ASSET_NAME"
@@ -184,7 +185,7 @@ log ""
 if [[ $DRY_RUN -eq 1 ]]; then
   log "[dry-run] 完成，未做任何写操作。真实执行后请核对："
   log "  gh release view $TAG --repo $REPO"
-  log "  应包含：PlainFolio-Setup-*.exe / PlainFolio-*-macos-arm64.dmg / 示例案卷-*.zip / 演示视频 / SHA256SUMS.txt"
+  log "  应包含：PlainFolio-Setup-*.exe / PlainFolio-*-macos-arm64.dmg / PlainFolio-Sample-Case-*.zip / PlainFolio-Demo-1080p60.mp4 / SHA256SUMS.txt"
   exit 0
 fi
 

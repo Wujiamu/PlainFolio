@@ -24,7 +24,7 @@
 | **Windows 10 / 11（64 位）** | `PlainFolio-Setup-0.1.0-x64.exe` | 双击安装，**无需管理员权限**；若出现 SmartScreen「Windows 已保护你的电脑」，点**「更多信息」→「仍要运行」** |
 
 - **首次打开看到系统警告是正常的**：安装包尚未做 Apple 公证与微软代码签名，因此会弹出上面那类提示；请先对照发布页里的 `SHA256SUMS.txt` 核对文件指纹，确认无误再安装。
-- **示例案卷也在同一个发布页**：`示例案卷-0.1.0.zip`（10 份虚构材料，含采购合同、扫描保证函、多页对账单、现场照片与民事起诉状，无任何真实案件信息）。装好后先拿它跑一遍「导入 → 检索 → 整理关系与目录 → 一键装卷」，确认顺手再放真实案卷。
+- **示例案卷也在同一个发布页**：`PlainFolio-Sample-Case-0.1.0.zip`（10 份虚构材料，含采购合同、扫描保证函、多页对账单、现场照片与民事起诉状，无任何真实案件信息）。装好后先拿它跑一遍「导入 → 检索 → 整理关系与目录 → 一键装卷」，确认顺手再放真实案卷。
 - **案卷数据存在哪里**：macOS `~/Library/Application Support/PlainFolio`，Windows `%LOCALAPPDATA%\PlainFolio`；卸载程序不会删除案件数据，但仍建议养成定期本地备份的习惯（[备份与恢复指引](docs/BACKUP_RESTORE.md)）。
 - **只提供 Apple Silicon 版 macOS 安装包**：Intel 芯片 Mac、Linux 与需要自定义模块的用法，请按下方「首次在本机安装准备」走源码部署。
 
@@ -163,7 +163,7 @@
 
 ![一源三态导出与律师复核把关](docs/assets/demo-export.gif)
 
-> 我们准备了完整 2 分钟全流程高清演示视频（1920×1080、60 帧，文件 `素章-演示视频-1080p60.mp4`），可直接前往 [GitHub Releases](https://github.com/Wujiamu/PlainFolio/releases) 在线播放或下载（演示内容全部为虚构测试案例，无任何真实案件信息）。
+> 我们准备了完整 2 分钟全流程高清演示视频（1920×1080、60 帧，文件 `PlainFolio-Demo-1080p60.mp4`），可直接前往 [GitHub Releases](https://github.com/Wujiamu/PlainFolio/releases) 在线播放或下载（演示内容全部为虚构测试案例，无任何真实案件信息）。
 
 ---
 
@@ -227,7 +227,7 @@
 
 在导入你的第一份真实案卷前，建议先用项目自带的虚构测试材料跑一遍「导入 → 检索 → 整理关系与目录 → 一键装卷」，确认顺手后再放真实案卷，并记得养成定期本地备份的习惯（[备份与恢复指引](docs/BACKUP_RESTORE.md)）。
 
-- **用安装包的用户**：示例案卷就在 [最新发布页](https://github.com/Wujiamu/PlainFolio/releases/latest) 的附件里，下载 `示例案卷-0.1.0.zip` 解压即可，不用碰仓库目录。
+- **用安装包的用户**：示例案卷就在 [最新发布页](https://github.com/Wujiamu/PlainFolio/releases/latest) 的附件里，下载 `PlainFolio-Sample-Case-0.1.0.zip` 解压即可（包内目录为中文，解压后按里面的「怎么用.txt」操作），不用碰仓库目录。
 - **用源码部署的用户**：直接用仓库内的 [acceptance_simulation](acceptance_simulation/README.md) 目录（包含采购合同、扫描保证函、多页对账单、现场照片与民事起诉状共 10 份材料，全部标注 TEST-ONLY，无任何真实案件信息）。
 
 ---
