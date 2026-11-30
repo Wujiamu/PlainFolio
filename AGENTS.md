@@ -15,7 +15,7 @@
 | **L0 调度总台** | [docs/NEXT_STEPS.md](docs/NEXT_STEPS.md) | **新接手 Agent 的必读入口**（与本文件同读）。文首维护唯一的“当前运行基线与变更总表”（本机最新迁移号、上线日期、最新备份、活跃变更单）；正文维护候选需求池、从已封板变更单切出的遗留尾项、运行反馈与技术债。 |
 | **L1 现行契约** | [README.md](README.md)、[ARCHITECTURE](docs/ARCHITECTURE.md)、[SCHEMA](docs/SCHEMA.md)、[API](docs/API.md)、[AGENT](docs/AGENT.md)、[BACKUP_RESTORE](docs/BACKUP_RESTORE.md)、[REUSE](docs/REUSE.md)、[TEST_REPORT](docs/TEST_REPORT.md) | **只描述当前已实装/已运行的真实系统**，绝不把未实现计划写进 L1。每份文档须标注适用基线迁移号（如 `0008_claim_amounts`），随对应模块上线同步刷新。 |
 | **L2 变更与决策** | `docs/changes/YYYYMMDD-主题.md`、`docs/decisions/YYYYMMDD-主题.md` | 变更单覆盖**单次明确边界的交付周期**（澄清→方案→实现→验收→封板）；跨模块且长期有效、难以撤回的结构性决定沉淀进 `docs/decisions/` 并由 L1 引用，局部设计留在变更单中。 |
-| **L3 只读证据与流水** | [CHANGELOG.md](CHANGELOG.md)、`docs/reports/`、历史 V0.1 归档材料 | `CHANGELOG.md` 按时间倒序追加用户可见的交付与应用记录（开发完成与已应用分开写）；`docs/reports/` 存放实测与审查证据，落盘后只读，被后续复测取代时仅在文首加注后继链接。 |
+| **L3 只读证据与流水** | [CHANGELOG.md](CHANGELOG.md)、`docs/reports/`、`docs/archive/`（只读冷区） | `CHANGELOG.md` 按时间倒序追加用户可见的交付与应用记录（开发完成与已应用分开写）；`docs/reports/` 存放实测与审查证据，落盘后只读，被后续复测取代时仅在文首加注后继链接；`docs/archive/` 存放已封板/已废弃变更单、被取代决策与早期 V0.1 历史材料，新接手 Agent 默认不主动通读，仅在追查历史因果时按链接查阅。 |
 
 按阶段选取必要产物（同一份变更单可贯穿多个阶段，不要求每次任务经过全部阶段或创建全部文件）：
 
@@ -40,16 +40,28 @@
 - **已上线即封板，二期开新单**：变更单对应范围正式应用后，立即封板并停止继续扩写。对同一模块再提新需求、拓展功能或二期增强时，**新建变更单**并在状态头链接原单，严禁往已封板旧单里无限追加。
 - **部分交付须切分结案**：原计划只做完并交付其中一部分、其余暂缓或被新需求打断时，原单据实保留已交付范围并标为 `已封板（部分应用至 <基线>，余项已转 NEXT_STEPS）`，将未完成项显式切回 [docs/NEXT_STEPS.md](docs/NEXT_STEPS.md) 写明剩余范围与触发条件；后续重启另立新单。
 - **隔离临时路径**：`/private/tmp/...` 等临时隔离目录或合并日志路径只记入当次 `docs/reports/`，不留在变更单或 `NEXT_STEPS.md` 中充当长期接续入口。
-- **文档精简与延续**：小修可只更新相关已有记录并在交付说明中报告；没有独立保存价值时，不新建计划、PRD、测试报告或交接文件。候选需求不等于实施授权，设计目标不等于实现事实。已有产品稿（如 `PRODUCT.md`）与 V0.1 历史材料（[实施任务包](V0.1_实施任务包.md)、[验收交接](docs/ACCEPTANCE_HANDOFF.md) 及早期整改单）保持原样按需引用，不批量搬迁或重写以免断链。编辑共享文档前核对最新内容，保留其他任务的修改和工具所需标记。
+- **文档精简与延续**：小修可只更新相关已有记录并在交付说明中报告；没有独立保存价值时，不新建计划、PRD、测试报告或交接文件。候选需求不等于实施授权，设计目标不等于实现事实。已有产品稿（如 `PRODUCT.md`）与根目录 [实施任务包](V0.1_实施任务包.md) 保持原样按需引用；其余 V0.1 历史验收与整改单（如 [验收交接](docs/archive/legacy/ACCEPTANCE_HANDOFF.md)）及已封板/已废弃变更单按下方归档机制统一收入 `docs/archive/`。编辑共享文档前核对最新内容，保留其他任务的修改和工具所需标记。
+
+### 文档归档与清理机制
+
+- **冷区隔离**：`docs/archive/`（下分 `changes/`、`decisions/`、`legacy/`）为只读冷区。**新接手 Agent 默认不主动扫描通读 `docs/archive/`**，仅在追查历史因果时按活跃文档中的链接定向查阅。
+- **源头控增量（入场门槛）**：零散想法与未确认需求一律只记入 [docs/NEXT_STEPS.md](docs/NEXT_STEPS.md) 候选表占一行，不单开独立文件；仅在**正式立项开工**（开 `docs/changes/`）或**经深度选型、须固化防复发否决结论**（开或并入 `docs/decisions/`）时新建文档。
+- **按类型分流（归档 vs 直接删除）**：
+  - `docs/changes/`：封板或废弃后迁入 `docs/archive/changes/`，使 `docs/changes/` 常年只保留活跃变更单与未授权演进路线；
+  - `docs/NEXT_STEPS.md` 候选池：不再需要的过气候选**直接删行**（由 Git 历史留痕，不留空壳文件）；具备长期防踩坑价值的否决结论浓缩并入对应决策记录后再删行；
+  - `docs/decisions/`：长期留在活跃区；仅当被新决策明确取代（Superseded）时，在旧文顶部加注后继链接并迁入 `docs/archive/decisions/`；
+  - L1 现行契约：永不归档，随系统演进原地刷新。
+- **触发时机与防断链**：常规单在走下方封板核对单时顺手归档；发小版本或累计新增 5–8 份已封板单时，顺带清理 `NEXT_STEPS.md` 过期候选项并检查活跃文档断链。迁移时同步修正活跃文档（`AGENTS.md`、`README.md`、`NEXT_STEPS.md`、`CHANGELOG.md`、L1 契约及活跃变更/决策）中的相对链接；已归档文件内部的旧链接不追溯重写。
 
 ### 封板与正式应用核对单（Closeout Gate）
 
-每当实质性变更应用到正式运行环境（P6）或结案封板时，执行者须在交付前一次过完以下 5 项，未核对完成不得宣称收尾完毕：
+每当实质性变更应用到正式运行环境（P6）或结案封板时，执行者须在交付前一次过完以下 6 项，未核对完成不得宣称收尾完毕：
 1. **封板变更单**：更新对应 `docs/changes/*.md` 顶部状态头为 `已封板`，若有未做完余项先切回 `docs/NEXT_STEPS.md`。
 2. **刷新 L0 总台**：更新 `docs/NEXT_STEPS.md` 顶部“当前运行基线与变更总表”（刷新基线、最新备份、活跃变更表，移出已封板项）。
 3. **追加流水**：更新 `CHANGELOG.md`（写清迁移链、备份与回退、区分源码交付与已应用）。
 4. **同步 L1 契约**：按实际影响更新 `README.md`、`docs/ARCHITECTURE.md`、`docs/SCHEMA.md`、`docs/API.md`、`docs/AGENT.md`、`docs/TEST_REPORT.md` 及其适用基线；若本次受限暂缓同步某份 L1 文档，必须在 `docs/NEXT_STEPS.md` 显式登记“L1 文档补账”，不得静默漂移。
 5. **落盘证据**：详细验收与回归结果写入 `docs/reports/` 并由 `TEST_REPORT.md` 与 `CHANGELOG.md` 链接。
+6. **归档变更单**：将已封板或已废弃的变更单从 `docs/changes/` 迁入 `docs/archive/changes/`，并同步修正活跃文档中指向该单的相对链接。
 
 ## 开发与范围
 

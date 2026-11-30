@@ -53,7 +53,7 @@ OCR 模型文件（`det.onnx`、`rec.onnx`、`cls.onnx`）由 `scripts/install_o
 
 ### 进度图形依赖评估（2026-11-16，P1）
 
-- 选择依据见 [总体计划 K10](changes/20261116-办案进度可视化.md)：React Flow 节点即 React 组件，可复用现有样式与表单；elkjs 支持复合节点分层布局。两者均为 npm 包，随构建离线提供，运行时不下载。
+- 选择依据见 [总体计划 K10](archive/changes/20261116-办案进度可视化.md)：React Flow 节点即 React 组件，可复用现有样式与表单；elkjs 支持复合节点分层布局。两者均为 npm 包，随构建离线提供，运行时不下载。
 - `npm audit`（完整锁文件）0 漏洞。React Flow  attribution 保留（MIT 要求）。
 - 体积（Vite 生产构建，gzip）：主包 89.36 KB **不变**；进度页懒加载 chunk 74.23 KB；elk 布局 chunk 448.29 KB，仅在打开图形视图时加载一次，Worker 与主线程回退共享同一 chunk。
 - Chromium 实测通过（布局、嵌套、关系边、交互）；Safari 与真实中文输入法待承办人验证。elkjs 为双许可，本项目按 EPL-2.0 使用；若后续分发方式变化需复核许可兼容性。

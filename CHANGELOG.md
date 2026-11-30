@@ -2,7 +2,7 @@
 
 ## 2026-11-27 · 模块化拆分与按需分发架构（`v0.1.0` + `0009_case_metadata` · 零迁移已验收封板）
 
-- **版本基线与定位**：零数据库迁移（维持 `0009_case_metadata`）；保持完整离线工作台、PG18 底座及 `cd backend && uv sync --locked` 体验不变，同时面向已有自定义工作流/Agent 的律师拆出可独立选装的零数据库内核包与插件。关联变更单见 [20261127-模块化拆分与按需分发架构](docs/changes/20261127-模块化拆分与按需分发架构.md)。
+- **版本基线与定位**：零数据库迁移（维持 `0009_case_metadata`）；保持完整离线工作台、PG18 底座及 `cd backend && uv sync --locked` 体验不变，同时面向已有自定义工作流/Agent 的律师拆出可独立选装的零数据库内核包与插件。关联变更单见 [20261127-模块化拆分与按需分发架构](docs/archive/changes/20261127-模块化拆分与按需分发架构.md)。
 - **工作台模块开关与 MCP Toolsets**：
   - 后端新增 [modules.py](backend/src/legal_workbench/modules.py)（`core` 必选，`notes`/`evidence`/`graph`/`claims`/`progress`/`time` 可选），支持 `LWB_ENABLED_MODULES` 与 `LWB_MCP_MODULES`；新增 `GET /api/v1/modules`（同步刷新 [openapi.json](docs/openapi.json) 与 [types.ts](frontend/src/api/types.ts)）与 `require_module` 路由守卫（关闭模块返回 404 `not_found`）；延迟导入 `errors` 保持 `scripts/lwb` 在系统裸 `python3` 下可用。
   - [mcp_server.py](backend/src/legal_workbench/mcp_server.py) 为全部 57 个工具建立 `TOOL_MODULES` 映射并新增 `build_server()` / `--modules`，按模块裁剪工具集同时保留 `_enforce_case_fence` 单案硬围栏。
@@ -51,7 +51,7 @@
 
 ## 2026-11-24 · 素章（PlainFolio）品牌重塑与五套实时主题切换（`0009_case_metadata` · **零迁移已应用至本机 `127.0.0.1:8765`**）
 
-- **版本基线与兼容性**：零数据库迁移（维持 `0009_case_metadata`），桌面启动器文件名 `法律工作台.app` / `法律工作台.bat`、CLI `scripts/lwb` 及 `scripts/lwb-launch` 报错弹窗标题保持兼容不改名；网页前端产物 `frontend/dist/` 已重新构建并由本机服务 `127.0.0.1:8765` 直接提供。关联变更单见 [20261124-素章品牌重塑与五套主题切换](docs/changes/20261124-素章品牌重塑与五套主题切换.md)。
+- **版本基线与兼容性**：零数据库迁移（维持 `0009_case_metadata`），桌面启动器文件名 `法律工作台.app` / `法律工作台.bat`、CLI `scripts/lwb` 及 `scripts/lwb-launch` 报错弹窗标题保持兼容不改名；网页前端产物 `frontend/dist/` 已重新构建并由本机服务 `127.0.0.1:8765` 直接提供。关联变更单见 [20261124-素章品牌重塑与五套主题切换](docs/archive/changes/20261124-素章品牌重塑与五套主题切换.md)。
 - **品牌与图形**：
   - 全站更名为 **素章 · PlainFolio**，启用原创几何 Logo「编简成章」（三列素白简册 + 横贯封签与三枚穿绳孔），同步更新 [BrandMark.tsx](frontend/src/components/BrandMark.tsx)、[favicon.svg](frontend/public/favicon.svg)、`favicon.ico`、`apple-touch-icon.png`、`scripts/legal-workbench.ico`、`法律工作台.app/Contents/Resources/AppIcon.icns` 与 [banner.svg](docs/assets/banner.svg)。
 - **五套可实时切换配色与 CSS 变量收敛**：
@@ -88,7 +88,7 @@
 
 ## 2026-11-23 · Windows 10/11 原生适配（**源码与 macOS 回归闭环，待 Windows 实机验收**）
 
-- **版本基线与影响**：零数据库迁移（维持 `0008_claim_amounts`），兼容现有 macOS 运行环境与数据格式；已同步更新 [README.md](README.md)、[ARCHITECTURE](docs/ARCHITECTURE.md)、[AGENT](docs/AGENT.md)、[BACKUP_RESTORE](docs/BACKUP_RESTORE.md)、[TEST_REPORT](docs/TEST_REPORT.md)、[NEXT_STEPS](docs/NEXT_STEPS.md)、配套 Skill 模板及新增 [WINDOWS_CHECKLIST.md](docs/WINDOWS_CHECKLIST.md)，变更单见 [20261123-Windows适配](docs/changes/20261123-Windows适配.md)。
+- **版本基线与影响**：零数据库迁移（维持 `0008_claim_amounts`），兼容现有 macOS 运行环境与数据格式；已同步更新 [README.md](README.md)、[ARCHITECTURE](docs/ARCHITECTURE.md)、[AGENT](docs/AGENT.md)、[BACKUP_RESTORE](docs/BACKUP_RESTORE.md)、[TEST_REPORT](docs/TEST_REPORT.md)、[NEXT_STEPS](docs/NEXT_STEPS.md)、配套 Skill 模板及新增 [WINDOWS_CHECKLIST.md](docs/WINDOWS_CHECKLIST.md)，变更单见 [20261123-Windows适配](docs/archive/changes/20261123-Windows适配.md)。
 - **核心跨平台修复**：
   - **OCR 超时跨平台**：`parsing/ocr.py` 在 POSIX 主线程保留 `SIGALRM`，在无 `SIGALRM`（Windows）与非主线程下改用守护工作线程限时等待（`threading.Event.wait`），超时统一抛 `TimeoutError`、原业务异常原样传播。
   - **PostgreSQL 工具探测与区域设置**：`config.py` 新增 `Settings.pg_bin`、`resolve_pg_bin()` 与 `pg_env()`（读取 `.env`/环境变量 `LWB_PG_BIN`，自动探测 Homebrew / `C:\Program Files\PostgreSQL\18\bin` 等路径；Windows 不再强设 `LC_ALL=en_US.UTF-8` 并显式启用 `PGCLIENTENCODING=UTF8` / `PYTHONUTF8=1`）；`backup.py`、`cli.py`、`doctor.py` 统一采用 UTF-8 子进程解码与 `PG_BIN` 解析，`cli.py` 与 `mcp_server.py` 启动时重配标准流为 UTF-8。
@@ -151,7 +151,7 @@
 - 结案归档是案件级操作，按钮在树状图之外；归档后进度、材料、办理信息与工时只读，可从首页隐藏并取消归档。
 - 工时：计时器（0.25h 向上取整）、补录（0.25 步进）、日视图与按标题汇总，均由标题行「工时」按钮弹出。
 - 后端 372 项、前端 169 项测试通过；隔离实例（端口 8799、独立库 `legal_workbench_p5`）上 Chromium 与 WebKit 双引擎实测通过；备份恢复演练覆盖归档与工时数据。证据见 P5 隔离验收与恢复演练（本地归档 `docs/reports/20261120-P5隔离验收与恢复演练.md`）。
-- **已应用（2026-11-20）**：升级前备份 `var/backups/p6-20261120-184126/`（`complete: true`，另存旧 `frontend/dist`）；`0004_case_workbench → 0005 → 0006`，`progress backfill: 1 case(s) instantiated`；重建 `frontend/dist` 并启动 8765（uvicorn＋worker）。现有 1 个案件保留、进度树 6 个默认节点，材料与业务数据未变。只读验收通过：`/api/v1/progress/rules` 由 404 变 200，进度页在 Chromium 渲染正常，工时与结案归档入口可见。升级步骤与回退办法见 [变更记录](docs/changes/20261116-办案进度可视化.md)。
+- **已应用（2026-11-20）**：升级前备份 `var/backups/p6-20261120-184126/`（`complete: true`，另存旧 `frontend/dist`）；`0004_case_workbench → 0005 → 0006`，`progress backfill: 1 case(s) instantiated`；重建 `frontend/dist` 并启动 8765（uvicorn＋worker）。现有 1 个案件保留、进度树 6 个默认节点，材料与业务数据未变。只读验收通过：`/api/v1/progress/rules` 由 404 变 200，进度页在 Chromium 渲染正常，工时与结案归档入口可见。升级步骤与回退办法见 [变更记录](docs/archive/changes/20261116-办案进度可视化.md)。
 - 遗留：Safari 实机（macOS 自动化权限所限，以 WebKit 引擎替代）、真实中文输入法、真实案卷试用；本轮改动未获独立 Agent 复核（Codex 额度用尽）。
 
 ## 2026-11-15 · 前端选型与兼容修复
@@ -165,5 +165,5 @@
 
 - 新增案件工作表、案件概览、节点和期限登记，首页呈现下一步工作及最近一条未完成期限。
 - 新增固定版本的 PDF 页和图像预览、材料取得方式，以及 Agent 与人工标注和人工复核。
-- 已升级本机工作台至 `0004_case_workbench`。案件工作表通过实际页面的只读检查。应用与备份记录见 [变更记录](docs/changes/20261114-诉讼工作台UI重构.md)。
+- 已升级本机工作台至 `0004_case_workbench`。案件工作表通过实际页面的只读检查。应用与备份记录见 [变更记录](docs/archive/changes/20261114-诉讼工作台UI重构.md)。
 - 恢复使用升级前的数据库及受管目录备份。升级操作见 [README](README.md)。

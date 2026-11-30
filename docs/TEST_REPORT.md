@@ -6,7 +6,7 @@
 
 | 项目 | 结果 |
 |---|---|
-| 2026-11-27 模块化拆分与三项实机烟测 | 后端＋两独立包全量 **877 passed, 1 skipped**（`test_dossier_standalone.py` 20 项、`test_parse_standalone.py` 32 项；唯一 skip 为真 Windows NTFS Junction 用例），`modules.py` 延迟导入修复后受影响 10 个测试集复测 **238 passed**（含 `test_modular_phase1.py` 29 项）＋前端 **59 文件 421 passed**（新增 `modules.test.tsx` 7 项，`tsc --noEmit && vite build` 通过）；`plainfolio-dossier` 与 `plainfolio-parse` 零数据库隔离安装验收通过；PyInstaller `6.22.3` 真实冻结构建与冻结态 CLI/MCP 烟测、三插件 `run-mcp.py` 真实 stdio + Codex 隔离市场安装 4 插件、隔离库 Chromium 浏览器模块开关实测全部通过（本地留证 `docs/reports/20261127-模块化拆分与按需分发实机烟测.md`），见 [变更单](changes/20261127-模块化拆分与按需分发架构.md) |
+| 2026-11-27 模块化拆分与三项实机烟测 | 后端＋两独立包全量 **877 passed, 1 skipped**（`test_dossier_standalone.py` 20 项、`test_parse_standalone.py` 32 项；唯一 skip 为真 Windows NTFS Junction 用例），`modules.py` 延迟导入修复后受影响 10 个测试集复测 **238 passed**（含 `test_modular_phase1.py` 29 项）＋前端 **59 文件 421 passed**（新增 `modules.test.tsx` 7 项，`tsc --noEmit && vite build` 通过）；`plainfolio-dossier` 与 `plainfolio-parse` 零数据库隔离安装验收通过；PyInstaller `6.22.3` 真实冻结构建与冻结态 CLI/MCP 烟测、三插件 `run-mcp.py` 真实 stdio + Codex 隔离市场安装 4 插件、隔离库 Chromium 浏览器模块开关实测全部通过（本地留证 `docs/reports/20261127-模块化拆分与按需分发实机烟测.md`），见 [变更单](archive/changes/20261127-模块化拆分与按需分发架构.md) |
 | 2026-11-25 增量与门禁 | 导出标准元数据（`test_dossier_export.py` **7 passed**、前端 `exportSvg.test.ts` & `exportClaimsSvg.test.ts` **12 passed**）、跨平台打包回归（`test_packaging_runtime.py` **43 passed**）、仓库卫生门禁（`test_repo_hygiene.py` **4 passed**）；GitHub Actions Run `45628787812` 双平台冻结烟测通过（实时精确条目数以实跑 `pytest` / `npm test` 为准） |
 | 2026-11-25 基准全量 | **1206 项**（后端真实 PG18 全量 **792 passed, 1 skipped**，唯一 skip 为仅限真 Windows 的 `test_real_windows_ntfs_junction_rejected` ＋ **前端 58 文件 414 passed**，含 `theme.test.tsx`，`tsc --noEmit && vite build` 通过） |
 | Agent 访问硬围栏（2026-11-25） | 新增 `test_agent_access_gate.py` **58 项**：默认锁死、52 个带 `case_id` 工具的反射审计、无授权写工具断言、`allowlist` 单案隔离与分页不泄露、`create_case` 默认拒绝、策略文件降级与 `0600`、`scripts/lwb agent-*` 五命令闭环与打包态 `--run-cli` 通路、`LWB_MCP_ALLOWED_CASES` / `LWB_MCP_ACCESS_MODE` 覆盖、真实 stdio 握手。本轮受影响 7 个测试集 **180 passed, 1 skipped**；四项反向验证均能检出对应缺陷。未在真实客户端跑会话，见 [变更单](changes/20261125-Agent访问硬围栏与授权收紧.md) |
@@ -17,7 +17,7 @@
 | 图表程序化与对外引用验收（2026-11-22） | 后端新增 `test_chart_export.py`、`test_graph_assist.py`、`test_graph_assist_audit.py`、`test_table_graph_import.py`、`test_chart_assist_transports.py`，前端新增 `ChartExportDialog.test.tsx`、`CoverageMatrix.test.tsx`、`SendToGraphDialog.test.tsx`、`GraphAuditDrawer.test.tsx`、`CaseGraphWorkspaceAssist.test.tsx`、`exportSvg.test.ts`、`httpExecutor.test.ts` 等；AC10 外部复核实测检出 3 类预设错误、AC12 前后端独立双审闭环、Chromium 隔离两轮 E2E 通过（含 `save_layout` 修复复测），正式应用后 `check-consistency`（`ok: true`）及只读 HTTP 验收通过。Safari 实机未测、真实案件尚未试用。见 图表程序化能力验收与正式应用（本地归档 `docs/reports/20261122-图表程序化能力验收与正式应用.md`） |
 | 联合回归与后续专项 | 后端全量后新增独立材料绑定保护，证据目录及关系图定向 65 项通过。前端全量、TypeScript 检查及生产构建通过。见 整改复测（本地归档 `docs/reports/20261122-P5联合隔离验收.md`） |
 | 最新正式升级验收 | 2026-11-22 从 `0006_case_archive_time` 迁移到 `0008_claim_amounts`，正式服务只读复核通过。见 备份与升级记录（本地归档 `docs/reports/20261122-P5联合隔离验收.md`）和隔离恢复演练（本地归档 `docs/reports/20261122-P5联合隔离验收.md`） |
-| 诉讼 UI 验收 | 独立 Chromium 连接合成案卷服务，见 [重构验收](changes/20261114-诉讼工作台UI重构.md) |
+| 诉讼 UI 验收 | 独立 Chromium 连接合成案卷服务，见 [重构验收](archive/changes/20261114-诉讼工作台UI重构.md) |
 | V0.1 端到端验收 | `scripts/run_acceptance.py`，13 项判定全部通过（见 本轮 T19 实测（本地归档 `docs/reports/T19-修复验收实测-20261113.md`）） |
 | 备份恢复演练 | `scripts/rehearse_backup_restore.py`，真实 `pg_dump`/`pg_restore`，恢复后重新检索命中；2026-11-20 扩展覆盖 0006（归档案件与工时记录往返），见 P5 隔离验收与恢复演练（本地归档 `docs/reports/20261120-P5隔离验收与恢复演练.md`） |
 | 生产升级验收 | 2026-11-20 `0004_case_workbench → 0006_case_archive_time` 后只读验收：`/api/v1/progress/rules` 200、案件概览含 `active_stages`/`archived_at`、进度快照 6 个默认节点、`/` 下发的 `index.html` 与构建产物 sha256 一致、Chromium 打开进度页正常且工时/结案归档入口可见；未做业务写入。见 P6 正式升级与验收（本地归档 `docs/reports/20261120-P6正式升级与验收.md`） |
@@ -114,7 +114,7 @@
 
 2026-11-15 前端验收使用本机 Node 26.8.2 与 Vitest 5.1.0。28 项组件测试、TypeScript 检查和 Vite 构建通过。完整前端锁文件的 npm 审计为 0 项。Modern Web Guidance 的确定性旧模式扫描从 1 项降到 0 项，扫描覆盖其约 20% 指南。
 
-2026-11-16 进度原型（P1）：137 项测试、TypeScript 检查、Vite 构建通过，npm 审计 0 项。真实 Chromium 在正式服务 8765 实测大纲/图形/待确认复核/输入法合成事件/760px 半屏/节点收起/横向树与节点按钮交互/结案归档只读/通用案卷与零重叠/标题预设下拉/Agent 徽标黄绿/一键确认二次对话框/⌘Z 分区撤销/工时计时器与日视图汇总（用户反馈七轮），证据见 [变更记录](changes/20261116-办案进度可视化.md) 与 `reports/ui-20261116/`。Safari 与真实输入法待承办人验证。**P2 冻结：用户确认前不做后端。**
+2026-11-16 进度原型（P1）：137 项测试、TypeScript 检查、Vite 构建通过，npm 审计 0 项。真实 Chromium 在正式服务 8765 实测大纲/图形/待确认复核/输入法合成事件/760px 半屏/节点收起/横向树与节点按钮交互/结案归档只读/通用案卷与零重叠/标题预设下拉/Agent 徽标黄绿/一键确认二次对话框/⌘Z 分区撤销/工时计时器与日视图汇总（用户反馈七轮），证据见 [变更记录](archive/changes/20261116-办案进度可视化.md) 与 `reports/ui-20261116/`。Safari 与真实输入法待承办人验证。**P2 冻结：用户确认前不做后端。**
 
 独立 Chromium 使用构建产物和合成 API 响应验证分段输入事件、正常回车和按钮检索、材料标签聚焦与保存、导入提示关联及 1440px 和 760px 布局。在本机运行实例只读验证服务已加载新构建、案件工作表和新建案件入口正常显示。macOS 真实输入法、Safari 和真实案卷仍待验。
 

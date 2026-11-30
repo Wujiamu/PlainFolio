@@ -47,7 +47,11 @@ def _normalize_repo_rel(source_file: Path, raw_target: str) -> str | None:
 
 def test_tracked_markdown_links_resolve_to_tracked_files() -> None:
     tracked = _repo_non_ignored_files()
-    md_files = sorted(p for p in tracked if p.endswith(".md"))
+    # docs/archive/ 为只读冷区，按 AGENTS.md 约定不追溯重写其内部历史出链；
+    # 活跃文档指向 docs/archive/ 的链接仍通过 tracked 集合严格校验。
+    md_files = sorted(
+        p for p in tracked if p.endswith(".md") and not p.startswith("docs/archive/")
+    )
     broken: list[str] = []
 
     for rel_md in md_files:
