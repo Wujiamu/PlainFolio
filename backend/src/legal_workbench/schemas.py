@@ -2225,3 +2225,246 @@ class ExportCaseTimeInput(CaseInput):
     to_date: date | None = None
     rate_category: str | None = Field(default=None, max_length=64)
     fmt: Literal["csv"] = "csv"
+
+
+# --- 事实时间线、覆盖矩阵、争点攻防树与风险敞口情景（0011） ------------------
+
+FactEventTrack = Literal["contract", "fund", "communication", "procedure"]
+FactMatrixStrength = Literal["direct", "indirect", "isolated", "rebutted"]
+DisputeNodeKind = Literal["claim", "element", "issue", "offense", "defense"]
+DisputeNodeSide = Literal["ours", "theirs", "neutral"]
+DisputeNodeStrength = Literal["strong", "medium", "weak"]
+ScenarioKind = Literal["conservative", "baseline", "optimistic"]
+
+
+class FactEventOut(Contract):
+    id: UUID
+    case_id: UUID
+    track: FactEventTrack
+    occurred_on: date
+    title: str
+    summary: str | None
+    amount_cents: int | None
+    currency: str | None
+    material_id: UUID | None
+    source_ref: str | None
+    actor: Literal["human", "agent"]
+    review_state: EvidenceReviewState
+    revision: int = Field(ge=0)
+    removed_at: UtcDatetime | None
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+
+
+class FactDateCandidateOut(Contract):
+    segment_id: UUID
+    material_id: UUID
+    material_title: str
+    raw_text: str
+    normalized_date: str | None
+    source_ref: str
+
+
+class FactTimelineQuery(CaseInput):
+    track: FactEventTrack | None = None
+    from_date: date | None = None
+    to_date: date | None = None
+
+
+class FactTimelineOutput(Contract):
+    events: list[FactEventOut]
+    date_candidates: list[FactDateCandidateOut]
+
+
+class CreateFactEventInput(CaseInput):
+    track: FactEventTrack
+    occurred_on: date
+    title: str = Field(min_length=1, max_length=200)
+    summary: str | None = Field(default=None, max_length=4000)
+    amount_cents: int | None = None
+    currency: str | None = Field(default=None, max_length=12)
+    material_id: UUID | None = None
+    source_ref: str | None = Field(default=None, max_length=200)
+
+
+class UpdateFactEventInput(CaseInput):
+    event_id: UUID
+    expected_revision: int = Field(ge=0)
+    track: FactEventTrack | None = None
+    occurred_on: date | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    summary: str | None = Field(default=None, max_length=4000)
+    amount_cents: int | None = None
+    currency: str | None = Field(default=None, max_length=12)
+    review_state: EvidenceReviewState | None = None
+
+
+class RemoveFactEventInput(CaseInput):
+    event_id: UUID
+    expected_revision: int = Field(ge=0)
+
+
+class MatrixPropositionOut(Contract):
+    id: UUID
+    case_id: UUID
+    title: str
+    category: str | None
+    position: int = Field(ge=0)
+    revision: int = Field(ge=0)
+    is_blank: bool
+    is_isolated: bool
+    has_rebutted: bool
+
+
+class MatrixRowOut(Contract):
+    target_kind: Literal["evidence_item", "material"]
+    target_id: UUID
+    code: str | None
+    title: str
+
+
+class MatrixCellOut(Contract):
+    id: UUID
+    case_id: UUID
+    proposition_id: UUID
+    evidence_item_id: UUID | None
+    material_id: UUID | None
+    strength: FactMatrixStrength
+    note: str | None
+    source_ref: str | None
+    revision: int = Field(ge=0)
+
+
+class EvidenceMatrixOutput(Contract):
+    propositions: list[MatrixPropositionOut]
+    rows: list[MatrixRowOut]
+    cells: list[MatrixCellOut]
+    blank_proposition_ids: list[UUID]
+    isolated_proposition_ids: list[UUID]
+    rebutted_proposition_ids: list[UUID]
+
+
+class AddMatrixPropositionInput(CaseInput):
+    title: str = Field(min_length=1, max_length=200)
+    category: str | None = Field(default=None, max_length=80)
+    position: int | None = Field(default=None, ge=0)
+
+
+class UpsertMatrixCellInput(CaseInput):
+    proposition_id: UUID
+    evidence_item_id: UUID | None = None
+    material_id: UUID | None = None
+    strength: FactMatrixStrength
+    note: str | None = Field(default=None, max_length=2000)
+    source_ref: str | None = Field(default=None, max_length=200)
+    expected_revision: int | None = Field(default=None, ge=0)
+
+
+class RemoveMatrixCellInput(CaseInput):
+    cell_id: UUID
+    expected_revision: int = Field(ge=0)
+
+
+class DisputeNodeOut(Contract):
+    id: UUID
+    case_id: UUID
+    parent_id: UUID | None
+    kind: DisputeNodeKind
+    side: DisputeNodeSide
+    title: str
+    summary: str | None
+    strength: DisputeNodeStrength | None
+    claim_item_id: UUID | None
+    source_ref: str | None
+    actor: Literal["human", "agent"]
+    review_state: EvidenceReviewState
+    position: int = Field(ge=0)
+    revision: int = Field(ge=0)
+    is_weak: bool
+
+
+class DisputeTreeOutput(Contract):
+    nodes: list[DisputeNodeOut]
+    weak_node_ids: list[UUID]
+    pending_count: int = Field(ge=0)
+
+
+class AddDisputeNodeInput(CaseInput):
+    parent_id: UUID | None = None
+    kind: DisputeNodeKind
+    side: DisputeNodeSide = "neutral"
+    title: str = Field(min_length=1, max_length=200)
+    summary: str | None = Field(default=None, max_length=4000)
+    strength: DisputeNodeStrength | None = None
+    claim_item_id: UUID | None = None
+    source_ref: str | None = Field(default=None, max_length=200)
+    position: int | None = Field(default=None, ge=0)
+
+
+class UpdateDisputeNodeInput(CaseInput):
+    node_id: UUID
+    expected_revision: int = Field(ge=0)
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    summary: str | None = Field(default=None, max_length=4000)
+    side: DisputeNodeSide | None = None
+    strength: DisputeNodeStrength | None = None
+    source_ref: str | None = Field(default=None, max_length=200)
+
+
+class RemoveDisputeNodeInput(CaseInput):
+    node_id: UUID
+    expected_revision: int = Field(ge=0)
+
+
+class ReviewDisputeNodeInput(CaseInput):
+    node_id: UUID
+    expected_revision: int = Field(ge=0)
+    review_state: Literal["confirmed", "rejected"]
+
+
+class ClaimScenarioOut(Contract):
+    id: UUID
+    case_id: UUID
+    scenario_kind: ScenarioKind
+    currency: str
+    recovery_rate_bps: int = Field(ge=0, le=10000)
+    litigation_cost_cents: int = Field(ge=0)
+    note: str | None
+    revision: int = Field(ge=0)
+
+
+class ExposureTierOut(Contract):
+    scenario_kind: ScenarioKind
+    gross_cents: int
+    recovery_rate_bps: int = Field(ge=0, le=10000)
+    expected_gross_cents: int
+    litigation_cost_cents: int = Field(ge=0)
+    net_cents: int
+    cost_ratio_bps: int = Field(ge=0)
+    note: str | None
+
+
+class CurrencyExposureOut(Contract):
+    currency: str
+    gross_cents: int
+    tiers: dict[str, ExposureTierOut]
+    min_net_cents: int
+    max_net_cents: int
+
+
+class ClaimExposureOutput(Contract):
+    currencies: dict[str, CurrencyExposureOut]
+    scenarios: list[ClaimScenarioOut]
+
+
+class SaveClaimScenarioInput(CaseInput):
+    scenario_kind: ScenarioKind
+    currency: str = Field(default="CNY", min_length=1, max_length=12)
+    recovery_rate_bps: int = Field(ge=0, le=10000)
+    litigation_cost_cents: int = Field(default=0, ge=0)
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class RemoveClaimScenarioInput(CaseInput):
+    scenario_id: UUID
+    expected_revision: int = Field(ge=0)

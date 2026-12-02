@@ -123,6 +123,18 @@ OPERATIONS = (
     "claims.accept_change",
     "claims.accept_all",
     "claims.revert_change",
+    "fact_event.create",
+    "fact_event.update",
+    "fact_event.remove",
+    "fact_matrix.add_proposition",
+    "fact_matrix.upsert_cell",
+    "fact_matrix.remove_cell",
+    "dispute.add_node",
+    "dispute.update_node",
+    "dispute.remove_node",
+    "dispute.review_node",
+    "claim_scenario.save",
+    "claim_scenario.remove",
 )
 
 _actor: contextvars.ContextVar[str] = contextvars.ContextVar("lwb_audit_actor", default="local")

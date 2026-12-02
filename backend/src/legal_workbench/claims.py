@@ -40,14 +40,17 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import audit, cases, models
+from . import audit, cases, exposure_calc, models
+from .db import update_with_revision
 from .errors import ErrorCode, WorkbenchError
 from .schemas import (
     CLAIM_MAX_CENTS, AddClaimGroupInput, AddClaimItemInput, ChangeIdInput,
     ClaimAcceptAllInput, ClaimAmountCandidate, ClaimAmountCandidates, ClaimChangeOut,
-    ClaimCurrencyTotal, ClaimDiffEntry, ClaimGroupChanges, ClaimGroupOut,
-    ClaimGroupRevisionInput, ClaimItemChanges, ClaimItemOut, ClaimItemRevisionInput,
-    ClaimSnapshot, ReorderClaimGroupInput, ReorderClaimItemInput, UpdateClaimGroupInput,
+    ClaimCurrencyTotal, ClaimDiffEntry, ClaimExposureOutput, ClaimGroupChanges,
+    ClaimGroupOut, ClaimGroupRevisionInput, ClaimItemChanges, ClaimItemOut,
+    ClaimItemRevisionInput, ClaimScenarioOut, ClaimSnapshot, CurrencyExposureOut,
+    ExposureTierOut, RemoveClaimScenarioInput, ReorderClaimGroupInput,
+    ReorderClaimItemInput, SaveClaimScenarioInput, UpdateClaimGroupInput,
     UpdateClaimItemInput,
 )
 
@@ -1383,3 +1386,150 @@ def revert_change(session: Session, payload: ChangeIdInput, *, actor: str,
     change.reverted_by = record.id
     _audit(session, "revert_change", payload.case_id, change.id)
     return _finish(session, payload.case_id, record.id)
+
+
+# --- 风险敞口区间与诉讼成本情景（TP-3.8B） --------------------------------
+
+
+def _scenario_out(row: models.ClaimScenario) -> ClaimScenarioOut:
+    return ClaimScenarioOut(
+        id=row.id,
+        case_id=row.case_id,
+        scenario_kind=row.scenario_kind,  # type: ignore[arg-type]
+        currency=row.currency,
+        recovery_rate_bps=row.recovery_rate_bps,
+        litigation_cost_cents=row.litigation_cost_cents,
+        note=row.note,
+        revision=row.revision,
+    )
+
+
+def get_exposure(session: Session, case_id: uuid.UUID) -> ClaimExposureOutput:
+    snapshot = get_claims(session, case_id)
+    currency_gross = {
+        entry.currency: max(0, int(entry.total_cents))
+        for entry in snapshot.totals_by_currency
+    }
+    scenario_rows = list(
+        session.execute(
+            select(models.ClaimScenario)
+            .where(
+                models.ClaimScenario.case_id == case_id,
+                models.ClaimScenario.removed_at.is_(None),
+            )
+            .order_by(
+                models.ClaimScenario.currency.asc(),
+                models.ClaimScenario.created_at.asc(),
+            )
+        ).scalars().all()
+    )
+    scenario_dicts = [
+        {
+            "currency": row.currency,
+            "scenario_kind": row.scenario_kind,
+            "recovery_rate_bps": row.recovery_rate_bps,
+            "litigation_cost_cents": row.litigation_cost_cents,
+            "note": row.note,
+        }
+        for row in scenario_rows
+    ]
+    computed = exposure_calc.compute_case_exposure_by_currency(currency_gross, scenario_dicts)
+    currencies_out = {
+        cur: CurrencyExposureOut(
+            currency=bucket["currency"],
+            gross_cents=bucket["gross_cents"],
+            tiers={
+                kind: ExposureTierOut(**tier)
+                for kind, tier in bucket["tiers"].items()
+            },
+            min_net_cents=bucket["min_net_cents"],
+            max_net_cents=bucket["max_net_cents"],
+        )
+        for cur, bucket in computed.items()
+    }
+    return ClaimExposureOutput(
+        currencies=currencies_out,
+        scenarios=[_scenario_out(row) for row in scenario_rows],
+    )
+
+
+def save_scenario(session: Session, payload: SaveClaimScenarioInput) -> ClaimExposureOutput:
+    cases.lock_case_writable(session, payload.case_id)
+    currency = payload.currency.strip().upper()
+    if not currency:
+        raise _err(ErrorCode.INVALID_INPUT, "币种不能为空")
+
+    now = _now()
+    existing = session.execute(
+        select(models.ClaimScenario).where(
+            models.ClaimScenario.case_id == payload.case_id,
+            models.ClaimScenario.scenario_kind == payload.scenario_kind,
+            models.ClaimScenario.currency == currency,
+            models.ClaimScenario.removed_at.is_(None),
+        )
+    ).scalar_one_or_none()
+
+    if existing is None:
+        row = models.ClaimScenario(
+            id=uuid.uuid4(),
+            case_id=payload.case_id,
+            scenario_kind=payload.scenario_kind,
+            currency=currency,
+            recovery_rate_bps=payload.recovery_rate_bps,
+            litigation_cost_cents=payload.litigation_cost_cents,
+            note=(payload.note or "").strip() or None,
+            revision=0,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(row)
+        target_id = row.id
+    else:
+        existing.recovery_rate_bps = payload.recovery_rate_bps
+        existing.litigation_cost_cents = payload.litigation_cost_cents
+        existing.note = (payload.note or "").strip() or None
+        existing.revision += 1
+        existing.updated_at = now
+        target_id = existing.id
+
+    session.flush()
+    audit.record(
+        session,
+        operation="claim_scenario.save",
+        target_type="claim_scenario",
+        target_id=target_id,
+        case_id=payload.case_id,
+    )
+    session.commit()
+    return get_exposure(session, payload.case_id)
+
+
+def remove_scenario(session: Session, payload: RemoveClaimScenarioInput) -> ClaimExposureOutput:
+    cases.lock_case_writable(session, payload.case_id)
+    row = session.get(models.ClaimScenario, payload.scenario_id)
+    if row is None or row.removed_at is not None:
+        raise _err(ErrorCode.NOT_FOUND, "敞口情景不存在")
+    if row.case_id != payload.case_id:
+        raise _err(ErrorCode.CASE_MISMATCH, "敞口情景不属于当前案件")
+
+    now = _now()
+    if not update_with_revision(
+        session,
+        models.ClaimScenario,
+        row.id,
+        payload.expected_revision,
+        removed_at=now,
+        updated_at=now,
+    ):
+        raise _err(ErrorCode.CONFLICT, "敞口情景已被修改，请刷新后重试")
+
+    audit.record(
+        session,
+        operation="claim_scenario.remove",
+        target_type="claim_scenario",
+        target_id=row.id,
+        case_id=payload.case_id,
+    )
+    session.commit()
+    session.expire_all()
+    return get_exposure(session, payload.case_id)

@@ -15,15 +15,16 @@ from fastapi import APIRouter, Depends, File, UploadFile
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
-from .. import dossier_export, evidence_catalog
+from .. import dossier_export, evidence_catalog, evidence_matrix
 from ..errors import ErrorCode, WorkbenchError
 from ..schemas import (
     AddEvidenceBindingInput, AddEvidenceGroupInput, AddEvidenceItemInput,
-    EvidenceAcceptAllInput, EvidenceBindingRevisionInput, EvidenceCatalogOut,
-    EvidenceChangeIdInput, EvidenceGroupRevisionInput, EvidenceItemRevisionInput,
-    ImportDraftRow, ImportEvidenceCatalogInput, ImportPreviewOutput,
-    MoveEvidenceItemInput, RemoveEvidenceBindingInput, ReorderEvidenceGroupsInput,
-    UpdateEvidenceGroupInput, UpdateEvidenceItemInput,
+    AddMatrixPropositionInput, EvidenceAcceptAllInput, EvidenceBindingRevisionInput,
+    EvidenceCatalogOut, EvidenceChangeIdInput, EvidenceGroupRevisionInput,
+    EvidenceItemRevisionInput, EvidenceMatrixOutput, ImportDraftRow,
+    ImportEvidenceCatalogInput, ImportPreviewOutput, MoveEvidenceItemInput,
+    RemoveEvidenceBindingInput, RemoveMatrixCellInput, ReorderEvidenceGroupsInput,
+    UpdateEvidenceGroupInput, UpdateEvidenceItemInput, UpsertMatrixCellInput,
 )
 from ..storage import Storage
 from .deps import Guarded, get_db, get_storage, require_module
@@ -261,3 +262,54 @@ def revert_change(case_id: str, change_id: str, payload: EvidenceChangeIdInput,
     _same(("路径变更", uuid_of(change_id, "change_id")),
           ("请求变更", payload.change_id))
     return evidence_catalog.revert_change(session, payload, actor=ACTOR, entry=ENTRY)
+
+
+@router.get("/evidence-matrix", response_model=EvidenceMatrixOutput)
+def get_evidence_matrix(case_id: str, session: Session = Depends(get_db)) -> EvidenceMatrixOutput:
+    return evidence_matrix.get_matrix(session, uuid_of(case_id, "case_id"))
+
+
+@router.get("/evidence-matrix/export")
+def export_evidence_matrix(case_id: str, session: Session = Depends(get_db)) -> Response:
+    body = evidence_matrix.export_matrix_csv(session, uuid_of(case_id, "case_id"))
+    name = quote("待证事实覆盖矩阵.csv")
+    return Response(
+        body,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f"attachment; filename=\"evidence_matrix.csv\"; filename*=UTF-8''{name}",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.post("/evidence-matrix/propositions", response_model=EvidenceMatrixOutput)
+def add_matrix_proposition(
+    case_id: str,
+    payload: AddMatrixPropositionInput,
+    session: Session = Depends(get_db),
+) -> EvidenceMatrixOutput:
+    _check_case(case_id, payload)
+    return evidence_matrix.add_proposition(session, payload)
+
+
+@router.post("/evidence-matrix/cells", response_model=EvidenceMatrixOutput)
+def upsert_matrix_cell(
+    case_id: str,
+    payload: UpsertMatrixCellInput,
+    session: Session = Depends(get_db),
+) -> EvidenceMatrixOutput:
+    _check_case(case_id, payload)
+    return evidence_matrix.upsert_cell(session, payload)
+
+
+@router.post("/evidence-matrix/cells/{cell_id}/remove", response_model=EvidenceMatrixOutput)
+def remove_matrix_cell(
+    case_id: str,
+    cell_id: str,
+    payload: RemoveMatrixCellInput,
+    session: Session = Depends(get_db),
+) -> EvidenceMatrixOutput:
+    _check_case(case_id, payload)
+    _same(("路径单元格", uuid_of(cell_id, "cell_id")), ("请求单元格", payload.cell_id))
+    return evidence_matrix.remove_cell(session, payload)

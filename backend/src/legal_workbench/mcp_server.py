@@ -72,6 +72,8 @@ TOOL_MODULES: dict[str, tuple[str, ...]] = {
     "get_job_status": ("core",),
     "get_index_status": ("core",),
     "list_pending_reviews": ("core",),
+    "list_fact_events": ("core",),
+    "add_fact_event": ("core",),
     # notes：标注与分析版本。
     "annotate_file": ("notes",),
     "list_annotations": ("notes",),
@@ -110,20 +112,27 @@ TOOL_MODULES: dict[str, tuple[str, ...]] = {
     "graph_create_graph": ("graph",),
     "graph_update_graph": ("graph",),
     "graph_add_to_graph": ("graph",),
-    # evidence：证据目录。
+    # evidence：证据目录与覆盖矩阵。
     "get_evidence_catalog": ("evidence",),
     "evidence_add_group": ("evidence",),
     "evidence_add_item": ("evidence",),
     "evidence_update_item": ("evidence",),
     "evidence_add_binding": ("evidence",),
     "evidence_import_catalog": ("evidence",),
-    # claims：诉请金额（确认/撤回仅人工入口）。
+    "get_evidence_matrix": ("evidence",),
+    "add_matrix_proposition": ("evidence",),
+    "upsert_matrix_cell": ("evidence",),
+    # claims：诉请金额、争点攻防与敞口情景（确认/撤回仅人工入口）。
     "get_claims": ("claims",),
     "claim_amount_candidates": ("claims",),
     "claim_add_group": ("claims",),
     "claim_update_group": ("claims",),
     "claim_add_item": ("claims",),
     "claim_update_item": ("claims",),
+    "get_dispute_tree": ("claims",),
+    "add_dispute_node": ("claims",),
+    "get_claim_exposure": ("claims",),
+    "save_claim_scenario": ("claims",),
     # 一源两图：关系图与诉请金额任一启用即可导出审计包。
     "export_chart_audit_bundle": ("graph", "claims"),
 }
@@ -1147,6 +1156,181 @@ def claim_update_item(case_id: str, item_id: str, expected_revision: int, reques
                                    changes=ClaimItemChanges(**fields),
                                    request_key=request_key)
     return _run(lambda s: claims.update_item(s, payload, actor="agent", entry="mcp")).model_dump(mode="json")
+
+
+@server.tool()
+@_case_guard
+def list_fact_events(
+    case_id: str,
+    track: Literal["contract", "fund", "communication", "procedure"] | None = None,
+) -> dict[str, Any]:
+    """读取案件多轨事实时间线与可用日期候选。"""
+    from . import facts_timeline
+
+    return _run(
+        lambda s: facts_timeline.list_events(s, _uuid(case_id, "case_id"), track=track)
+    ).model_dump(mode="json")
+
+
+@server.tool()
+@_case_guard
+def add_fact_event(
+    case_id: str,
+    track: Literal["contract", "fund", "communication", "procedure"],
+    occurred_on: str,
+    title: str,
+    summary: str | None = None,
+    amount_cents: StrictCents | None = None,
+    currency: str | None = None,
+    material_id: str | None = None,
+    source_ref: str | None = None,
+) -> dict[str, Any]:
+    """提交多轨事实事件候选（agent 写入默认待人工确认）。"""
+    from datetime import date as date_cls
+    from . import facts_timeline
+    from .schemas import CreateFactEventInput
+
+    payload = CreateFactEventInput(
+        case_id=_uuid(case_id, "case_id"),
+        track=track,
+        occurred_on=date_cls.fromisoformat(occurred_on),
+        title=title,
+        summary=summary,
+        amount_cents=amount_cents,
+        currency=currency,
+        material_id=_uuid(material_id, "material_id") if material_id else None,
+        source_ref=source_ref,
+    )
+    return _run(lambda s: facts_timeline.create_event(s, payload, actor="agent")).model_dump(mode="json")
+
+
+@server.tool()
+@_case_guard
+def get_evidence_matrix(case_id: str) -> dict[str, Any]:
+    """读取证据—待证事实二维覆盖矩阵与缺口分析。"""
+    from . import evidence_matrix
+
+    return _run(lambda s: evidence_matrix.get_matrix(s, _uuid(case_id, "case_id"))).model_dump(mode="json")
+
+
+@server.tool()
+@_case_guard
+def add_matrix_proposition(
+    case_id: str,
+    title: str,
+    category: str | None = None,
+) -> dict[str, Any]:
+    """新增待证事实矩阵列。"""
+    from . import evidence_matrix
+    from .schemas import AddMatrixPropositionInput
+
+    payload = AddMatrixPropositionInput(
+        case_id=_uuid(case_id, "case_id"),
+        title=title,
+        category=category,
+    )
+    return _run(lambda s: evidence_matrix.add_proposition(s, payload)).model_dump(mode="json")
+
+
+@server.tool()
+@_case_guard
+def upsert_matrix_cell(
+    case_id: str,
+    proposition_id: str,
+    strength: Literal["direct", "indirect", "isolated", "rebutted"],
+    evidence_item_id: str | None = None,
+    material_id: str | None = None,
+    note: str | None = None,
+    source_ref: str | None = None,
+) -> dict[str, Any]:
+    """写入或更新证据覆盖矩阵单元格（evidence_item_id 与 material_id 二选一）。"""
+    from . import evidence_matrix
+    from .schemas import UpsertMatrixCellInput
+
+    payload = UpsertMatrixCellInput(
+        case_id=_uuid(case_id, "case_id"),
+        proposition_id=_uuid(proposition_id, "proposition_id"),
+        evidence_item_id=_uuid(evidence_item_id, "evidence_item_id") if evidence_item_id else None,
+        material_id=_uuid(material_id, "material_id") if material_id else None,
+        strength=strength,
+        note=note,
+        source_ref=source_ref,
+    )
+    return _run(lambda s: evidence_matrix.upsert_cell(s, payload)).model_dump(mode="json")
+
+
+@server.tool()
+@_case_guard
+def get_dispute_tree(case_id: str) -> dict[str, Any]:
+    """读取争点—要件攻防树（含薄弱要件标记与待确认数）。"""
+    from . import dispute_tree
+
+    return _run(lambda s: dispute_tree.get_tree(s, _uuid(case_id, "case_id"))).model_dump(mode="json")
+
+
+@server.tool()
+@_case_guard
+def add_dispute_node(
+    case_id: str,
+    kind: Literal["claim", "element", "issue", "offense", "defense"],
+    title: str,
+    side: Literal["ours", "theirs", "neutral"] = "neutral",
+    parent_id: str | None = None,
+    summary: str | None = None,
+    strength: Literal["strong", "medium", "weak"] | None = None,
+    claim_item_id: str | None = None,
+    source_ref: str | None = None,
+) -> dict[str, Any]:
+    """提交争点攻防节点候选（agent 写入默认 pending 待确认）。"""
+    from . import dispute_tree
+    from .schemas import AddDisputeNodeInput
+
+    payload = AddDisputeNodeInput(
+        case_id=_uuid(case_id, "case_id"),
+        parent_id=_uuid(parent_id, "parent_id") if parent_id else None,
+        kind=kind,
+        side=side,
+        title=title,
+        summary=summary,
+        strength=strength,
+        claim_item_id=_uuid(claim_item_id, "claim_item_id") if claim_item_id else None,
+        source_ref=source_ref,
+    )
+    return _run(lambda s: dispute_tree.add_node(s, payload, actor="agent")).model_dump(mode="json")
+
+
+@server.tool()
+@_case_guard
+def get_claim_exposure(case_id: str) -> dict[str, Any]:
+    """按币种独立计算保守/基准/乐观三档风险敞口区间（纯整数分）。"""
+    from . import claims
+
+    return _run(lambda s: claims.get_exposure(s, _uuid(case_id, "case_id"))).model_dump(mode="json")
+
+
+@server.tool()
+@_case_guard
+def save_claim_scenario(
+    case_id: str,
+    scenario_kind: Literal["conservative", "baseline", "optimistic"],
+    recovery_rate_bps: int,
+    currency: str = "CNY",
+    litigation_cost_cents: StrictCents = 0,
+    note: str | None = None,
+) -> dict[str, Any]:
+    """配置或更新案件风险敞口情景参数（整数万分比与整数分）。"""
+    from . import claims
+    from .schemas import SaveClaimScenarioInput
+
+    payload = SaveClaimScenarioInput(
+        case_id=_uuid(case_id, "case_id"),
+        scenario_kind=scenario_kind,
+        currency=currency,
+        recovery_rate_bps=recovery_rate_bps,
+        litigation_cost_cents=litigation_cost_cents,
+        note=note,
+    )
+    return _run(lambda s: claims.save_scenario(s, payload)).model_dump(mode="json")
 
 
 # Registration is complete at this point, so the fence audit can run once at

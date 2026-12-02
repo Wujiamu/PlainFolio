@@ -1,17 +1,21 @@
 """Case endpoints."""
 from __future__ import annotations
 
+from datetime import date
+
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
-from .. import cases, checklists, inbox, time_entries
+from .. import cases, checklists, facts_timeline, inbox, time_entries
 from ..config import load_settings
 from ..schemas import (ArchiveCaseInput, CaseAlertsOutput, CaseChecklistsOutput,
                        CaseMetadataInput, CaseOverview, CaseScheduleInput,
-                       CreateCaseInput, CreateCaseOutput, DashboardDeadlinesOutput,
-                       DashboardOutput, InitChecklistInput, ListCasesOutput,
-                       RemoveChecklistItemInput, ReviewInboxDomain, ReviewInboxOutput,
-                       StageChecklistOut, UpdateChecklistItemInput,
+                       CreateCaseInput, CreateCaseOutput, CreateFactEventInput,
+                       DashboardDeadlinesOutput, DashboardOutput, FactEventOut,
+                       FactEventTrack, FactTimelineOutput, InitChecklistInput,
+                       ListCasesOutput, RemoveChecklistItemInput, RemoveFactEventInput,
+                       ReviewInboxDomain, ReviewInboxOutput, StageChecklistOut,
+                       UpdateChecklistItemInput, UpdateFactEventInput,
                        WorkloadProjectionOutput)
 from ..errors import ErrorCode, WorkbenchError
 from .ids import uuid_of
@@ -199,3 +203,59 @@ def remove_checklist_item(
     if uuid_of(item_id, "item_id") != payload.item_id:
         raise WorkbenchError(ErrorCode.CASE_MISMATCH, "核查项标识不一致")
     return checklists.remove_item(session, payload)
+
+
+@router.get("/cases/{case_id}/fact-events", response_model=FactTimelineOutput)
+def list_fact_events(
+    case_id: str,
+    track: FactEventTrack | None = Query(None),
+    from_date: date | None = Query(None),
+    to_date: date | None = Query(None),
+    session: Session = Depends(get_db),
+) -> FactTimelineOutput:
+    return facts_timeline.list_events(
+        session,
+        uuid_of(case_id, "case_id"),
+        track=track,
+        from_date=from_date,
+        to_date=to_date,
+    )
+
+
+@router.post("/cases/{case_id}/fact-events", response_model=FactEventOut)
+def create_fact_event(
+    case_id: str,
+    payload: CreateFactEventInput,
+    session: Session = Depends(get_db),
+) -> FactEventOut:
+    if uuid_of(case_id, "case_id") != payload.case_id:
+        raise WorkbenchError(ErrorCode.CASE_MISMATCH, "案件标识不一致")
+    return facts_timeline.create_event(session, payload, actor="human")
+
+
+@router.patch("/cases/{case_id}/fact-events/{event_id}", response_model=FactEventOut)
+def update_fact_event(
+    case_id: str,
+    event_id: str,
+    payload: UpdateFactEventInput,
+    session: Session = Depends(get_db),
+) -> FactEventOut:
+    if uuid_of(case_id, "case_id") != payload.case_id:
+        raise WorkbenchError(ErrorCode.CASE_MISMATCH, "案件标识不一致")
+    if uuid_of(event_id, "event_id") != payload.event_id:
+        raise WorkbenchError(ErrorCode.CASE_MISMATCH, "事实事件标识不一致")
+    return facts_timeline.update_event(session, payload, actor="human")
+
+
+@router.post("/cases/{case_id}/fact-events/{event_id}/remove", response_model=FactEventOut)
+def remove_fact_event(
+    case_id: str,
+    event_id: str,
+    payload: RemoveFactEventInput,
+    session: Session = Depends(get_db),
+) -> FactEventOut:
+    if uuid_of(case_id, "case_id") != payload.case_id:
+        raise WorkbenchError(ErrorCode.CASE_MISMATCH, "案件标识不一致")
+    if uuid_of(event_id, "event_id") != payload.event_id:
+        raise WorkbenchError(ErrorCode.CASE_MISMATCH, "事实事件标识不一致")
+    return facts_timeline.remove_event(session, payload)

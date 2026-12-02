@@ -11,6 +11,7 @@ import { Link, useParams } from 'react-router';
 import { describeError } from '../api/client';
 import { evidenceApi } from '../api/endpoints';
 import { CaseNavBar } from '../components/CaseNavBar';
+import { FactTimelineWorkspace } from '../components/FactTimelineWorkspace';
 import { SourcePreview } from '../components/SourcePreview';
 import { EvidenceImportPanel } from './EvidenceImportPanel';
 import { GraphWorkspace } from './GraphWorkspace';
@@ -38,6 +39,7 @@ function CaseGraph({ caseId }: { caseId: string }) {
   const workspace = useGraphWorkspace({ caseId, source });
   const searchSources = useMemo(() => createSourceSearch(caseId), [caseId]);
   const [preview, setPreview] = useState<PreviewTarget | null>(null);
+  const [showFacts, setShowFacts] = useState(false);
   const { snapshot: ws, rules } = workspace;
 
   const openSource = useCallback((item: GraphSource) => {
@@ -117,6 +119,21 @@ function CaseGraph({ caseId }: { caseId: string }) {
           }
         }}
       />
+      <div className="graph-extra-bar" style={{ padding: '0 24px 16px' }}>
+        <button
+          type="button"
+          aria-expanded={showFacts}
+          onClick={() => setShowFacts((v) => !v)}
+        >
+          {showFacts ? '收起多轨事实时间线' : '多轨事实时间线'}
+        </button>
+        {showFacts ? (
+          <FactTimelineWorkspace
+            caseId={caseId}
+            readOnly={ws.archived}
+          />
+        ) : null}
+      </div>
       {preview ? (
         <SourcePreview key={`${preview.versionId}-${preview.nonce}`} defaultOpen
           caseId={caseId} versionId={preview.versionId}

@@ -97,12 +97,12 @@
 | **3A** | `TP-3.2A` | 阶段到期前 7/3/0 天核查清单内置模板与提醒筛选纯函数 | Hermes | `TP-3.0` | 已合入（Hermes） |
 | **3A** | `TP-3.2B` | 阶段兜底文件核查清单 API、MCP 围栏与前端清单面板 | Executor | `TP-3.0`, `TP-3.2A` | 已合入（Executor） |
 | **3A** | `TP-3.3` | 工时费率类别管理、首次导出弹窗设置与格式化接入 | Executor | `TP-3.0`, `TP-2.11A` | 已合入（Executor） |
-| **3B (`0011`)** | `TP-3.4` | `0011_facts_matrix_disputes_scenarios` 迁移＋ORM＋审计闭集 | Executor | `TP-3.0` | 待派发 |
-| **3B** | `TP-3.5` | `P2-H1` 多轨案件事实时间线（合同/资金/沟通/程序轨） | Executor | `TP-3.4` | 待派发 |
-| **3B** | `TP-3.6` | `P2-H3` 证据—待证事实二维覆盖矩阵 | Executor | `TP-3.4` | 待派发 |
-| **3B** | `TP-3.7` | `P2-H4` 争点—要件攻防树（复用进度树组件） | Executor | `TP-3.4` | 待派发 |
-| **3B** | `TP-3.8A` | `P2-H6` 风险敞口区间与诉讼成本算术计算纯函数 | Hermes | `TP-3.4` | 待派发 |
-| **3B** | `TP-3.8B` | `P2-H6` 情景敞口接口、MCP 工具与区间条前端视图 | Executor | `TP-3.4`, `TP-3.8A` | 待派发 |
+| **3B (`0011`)** | `TP-3.4` | `0011_facts_matrix_disputes_scenarios` 迁移＋ORM＋审计闭集 | Executor | `TP-3.0` | 已合入（Executor） |
+| **3B** | `TP-3.5` | `P2-H1` 多轨案件事实时间线（合同/资金/沟通/程序轨） | Executor | `TP-3.4` | 已合入（Executor） |
+| **3B** | `TP-3.6` | `P2-H3` 证据—待证事实二维覆盖矩阵 | Executor | `TP-3.4` | 已合入（Executor） |
+| **3B** | `TP-3.7` | `P2-H4` 争点—要件攻防树（复用进度树组件） | Executor | `TP-3.4` | 已合入（Executor） |
+| **3B** | `TP-3.8A` | `P2-H6` 风险敞口区间与诉讼成本算术计算纯函数 | Hermes | `TP-3.4` | 已合入（Hermes） |
+| **3B** | `TP-3.8B` | `P2-H6` 情景敞口接口、MCP 工具与区间条前端视图 | Executor | `TP-3.4`, `TP-3.8A` | 已合入（Executor） |
 | **3C (`0012`)** | `TP-3.9` | `0012_bbox_review_workbench` 迁移＋ORM＋审计闭集 | Executor | `TP-3.4` | 待派发 |
 | **3C** | `TP-3.10` | `P2-H5` 原件图像/PDF 区域框选标注与带框摘录导出 | Executor | `TP-3.9` | 待派发 |
 | **3C** | `TP-3.11` | 阅卷覆盖度底稿（MCP 读留痕＋P1/P3 单向隔离防污染） | Executor | `TP-3.9` | 待派发 |

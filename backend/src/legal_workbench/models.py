@@ -484,7 +484,11 @@ class AuditEvent(Base):
             "'claims.add_group', 'claims.update_group', 'claims.reorder_groups', "
             "'claims.remove_group', 'claims.add_item', 'claims.update_item', "
             "'claims.reorder_items', 'claims.remove_item', 'claims.restore_item', "
-            "'claims.accept_change', 'claims.accept_all', 'claims.revert_change')",
+            "'claims.accept_change', 'claims.accept_all', 'claims.revert_change', "
+            "'fact_event.create', 'fact_event.update', 'fact_event.remove', "
+            "'fact_matrix.add_proposition', 'fact_matrix.upsert_cell', 'fact_matrix.remove_cell', "
+            "'dispute.add_node', 'dispute.update_node', 'dispute.remove_node', 'dispute.review_node', "
+            "'claim_scenario.save', 'claim_scenario.remove')",
             name="ck_audit_events_operation"),
     )
 
@@ -1413,6 +1417,208 @@ class StageChecklistItem(Base):
     linked_material_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True))
     note: Mapped[str | None] = mapped_column(Text)
     position: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa_text("0"))
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa_text("0"))
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+# --- 事实时间线、覆盖矩阵、争点攻防树与风险敞口情景（0011） ------------------
+
+FACT_EVENT_TRACKS = ("contract", "fund", "communication", "procedure")
+FACT_EVENT_ACTORS = ("human", "agent")
+FACT_MATRIX_STRENGTHS = ("direct", "indirect", "isolated", "rebutted")
+DISPUTE_NODE_KINDS = ("claim", "element", "issue", "offense", "defense")
+DISPUTE_NODE_SIDES = ("ours", "theirs", "neutral")
+DISPUTE_NODE_STRENGTHS = ("strong", "medium", "weak")
+SCENARIO_KINDS = ("conservative", "baseline", "optimistic")
+
+
+class CaseFactEvent(Base):
+    __tablename__ = "case_fact_events"
+    __table_args__ = (
+        ForeignKeyConstraint(["case_id"], ["cases.id"], name="fk_case_fact_events_case"),
+        ForeignKeyConstraint(
+            ["case_id", "material_id"],
+            ["materials.case_id", "materials.id"],
+            name="fk_case_fact_events_material",
+        ),
+        UniqueConstraint("case_id", "id", name="uq_case_fact_events_case_id"),
+        enum_check("track", FACT_EVENT_TRACKS, "ck_case_fact_events_track"),
+        CheckConstraint("char_length(title) BETWEEN 1 AND 200", name="ck_case_fact_events_title"),
+        enum_check("actor", FACT_EVENT_ACTORS, "ck_case_fact_events_actor"),
+        enum_check("review_state", EVIDENCE_REVIEW_STATES, "ck_case_fact_events_review"),
+        CheckConstraint("revision >= 0", name="ck_case_fact_events_revision"),
+        Index("ix_case_fact_events_case_date", "case_id", "occurred_on"),
+    )
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    case_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    track: Mapped[str] = mapped_column(Text, nullable=False)
+    occurred_on: Mapped[date] = mapped_column(Date, nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    summary: Mapped[str | None] = mapped_column(Text)
+    amount_cents: Mapped[int | None] = mapped_column(BigInteger)
+    currency: Mapped[str | None] = mapped_column(Text)
+    material_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True))
+    source_ref: Mapped[str | None] = mapped_column(Text)
+    actor: Mapped[str] = mapped_column(Text, nullable=False, server_default=sa_text("'human'"))
+    review_state: Mapped[str] = mapped_column(Text, nullable=False, server_default=sa_text("'confirmed'"))
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa_text("0"))
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class FactMatrixProposition(Base):
+    __tablename__ = "fact_matrix_propositions"
+    __table_args__ = (
+        ForeignKeyConstraint(["case_id"], ["cases.id"], name="fk_fact_matrix_propositions_case"),
+        UniqueConstraint("case_id", "id", name="uq_fact_matrix_propositions_case_id"),
+        CheckConstraint("char_length(title) BETWEEN 1 AND 200", name="ck_fact_matrix_propositions_title"),
+        CheckConstraint("position >= 0", name="ck_fact_matrix_propositions_position"),
+        CheckConstraint("revision >= 0", name="ck_fact_matrix_propositions_revision"),
+    )
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    case_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    category: Mapped[str | None] = mapped_column(Text)
+    position: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa_text("0"))
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa_text("0"))
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class FactMatrixCell(Base):
+    __tablename__ = "fact_matrix_cells"
+    __table_args__ = (
+        ForeignKeyConstraint(["case_id"], ["cases.id"], name="fk_fact_matrix_cells_case"),
+        ForeignKeyConstraint(
+            ["case_id", "proposition_id"],
+            ["fact_matrix_propositions.case_id", "fact_matrix_propositions.id"],
+            name="fk_fact_matrix_cells_prop",
+        ),
+        ForeignKeyConstraint(
+            ["case_id", "evidence_item_id"],
+            ["evidence_items.case_id", "evidence_items.id"],
+            name="fk_fact_matrix_cells_ev_item",
+        ),
+        ForeignKeyConstraint(
+            ["case_id", "material_id"],
+            ["materials.case_id", "materials.id"],
+            name="fk_fact_matrix_cells_material",
+        ),
+        UniqueConstraint("case_id", "id", name="uq_fact_matrix_cells_case_id"),
+        CheckConstraint(
+            "num_nonnulls(evidence_item_id, material_id) = 1",
+            name="ck_fact_matrix_cells_one_target",
+        ),
+        enum_check("strength", FACT_MATRIX_STRENGTHS, "ck_fact_matrix_cells_strength"),
+        CheckConstraint("revision >= 0", name="ck_fact_matrix_cells_revision"),
+        Index("ix_fact_matrix_cells_case_prop", "case_id", "proposition_id"),
+    )
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    case_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    proposition_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    evidence_item_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True))
+    material_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True))
+    strength: Mapped[str] = mapped_column(Text, nullable=False)
+    note: Mapped[str | None] = mapped_column(Text)
+    source_ref: Mapped[str | None] = mapped_column(Text)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa_text("0"))
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class DisputeNode(Base):
+    __tablename__ = "dispute_nodes"
+    __table_args__ = (
+        ForeignKeyConstraint(["case_id"], ["cases.id"], name="fk_dispute_nodes_case"),
+        ForeignKeyConstraint(
+            ["case_id", "parent_id"],
+            ["dispute_nodes.case_id", "dispute_nodes.id"],
+            name="fk_dispute_nodes_parent",
+        ),
+        ForeignKeyConstraint(
+            ["case_id", "claim_item_id"],
+            ["claim_items.case_id", "claim_items.id"],
+            name="fk_dispute_nodes_claim_item",
+        ),
+        UniqueConstraint("case_id", "id", name="uq_dispute_nodes_case_id"),
+        enum_check("kind", DISPUTE_NODE_KINDS, "ck_dispute_nodes_kind"),
+        enum_check("side", DISPUTE_NODE_SIDES, "ck_dispute_nodes_side"),
+        CheckConstraint("char_length(title) BETWEEN 1 AND 200", name="ck_dispute_nodes_title"),
+        CheckConstraint(
+            "strength IS NULL OR strength IN ('strong', 'medium', 'weak')",
+            name="ck_dispute_nodes_strength",
+        ),
+        enum_check("actor", FACT_EVENT_ACTORS, "ck_dispute_nodes_actor"),
+        enum_check("review_state", EVIDENCE_REVIEW_STATES, "ck_dispute_nodes_review"),
+        CheckConstraint("position >= 0", name="ck_dispute_nodes_position"),
+        CheckConstraint("revision >= 0", name="ck_dispute_nodes_revision"),
+        Index("ix_dispute_nodes_case_parent", "case_id", "parent_id"),
+    )
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    case_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    parent_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True))
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    side: Mapped[str] = mapped_column(Text, nullable=False, server_default=sa_text("'neutral'"))
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    summary: Mapped[str | None] = mapped_column(Text)
+    strength: Mapped[str | None] = mapped_column(Text)
+    claim_item_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True))
+    source_ref: Mapped[str | None] = mapped_column(Text)
+    actor: Mapped[str] = mapped_column(Text, nullable=False, server_default=sa_text("'human'"))
+    review_state: Mapped[str] = mapped_column(Text, nullable=False, server_default=sa_text("'confirmed'"))
+    position: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa_text("0"))
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa_text("0"))
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class ClaimScenario(Base):
+    __tablename__ = "claim_scenarios"
+    __table_args__ = (
+        ForeignKeyConstraint(["case_id"], ["cases.id"], name="fk_claim_scenarios_case"),
+        UniqueConstraint("case_id", "id", name="uq_claim_scenarios_case_id"),
+        enum_check("scenario_kind", SCENARIO_KINDS, "ck_claim_scenarios_kind"),
+        CheckConstraint("char_length(currency) BETWEEN 1 AND 12", name="ck_claim_scenarios_currency"),
+        CheckConstraint("recovery_rate_bps BETWEEN 0 AND 10000", name="ck_claim_scenarios_bps"),
+        CheckConstraint("litigation_cost_cents >= 0", name="ck_claim_scenarios_cost"),
+        CheckConstraint("revision >= 0", name="ck_claim_scenarios_revision"),
+        Index(
+            "uq_claim_scenarios_active",
+            "case_id",
+            "scenario_kind",
+            "currency",
+            unique=True,
+            postgresql_where=sa_text("removed_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    case_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    scenario_kind: Mapped[str] = mapped_column(Text, nullable=False)
+    currency: Mapped[str] = mapped_column(Text, nullable=False, server_default=sa_text("'CNY'"))
+    recovery_rate_bps: Mapped[int] = mapped_column(Integer, nullable=False)
+    litigation_cost_cents: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=sa_text("0"))
+    note: Mapped[str | None] = mapped_column(Text)
     revision: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa_text("0"))
     removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(

@@ -14,6 +14,8 @@ import { AppBrand, ThemeSwitcher } from '../components/BrandMark';
 import { CaseNavBar } from '../components/CaseNavBar';
 import { SourcePreview } from '../components/SourcePreview';
 import { ClaimsPanel } from './ClaimsPanel';
+import { DisputeTreeView } from './DisputeTreeView';
+import { ExposureRangeChart } from './ExposureRangeChart';
 import { candidateSearch, createHttpClaimSource } from './httpExecutor';
 import type { ClaimSource } from './types';
 import { useClaimsWorkspace } from './useClaimsWorkspace';
@@ -39,6 +41,7 @@ function CaseClaims({ caseId }: { caseId: string }) {
   const [archived, setArchived] = useState(false);
   const [overviewError, setOverviewError] = useState('');
   const [preview, setPreview] = useState<PreviewTarget | null>(null);
+  const [subView, setSubView] = useState<'claims' | 'exposure' | 'disputes'>('claims');
   const snapshot = workspace.snapshot;
 
   useEffect(() => {
@@ -111,6 +114,29 @@ function CaseClaims({ caseId }: { caseId: string }) {
               按分组维护本金、利息、违约金、费用与抵扣；金额全程整数分，出处可回溯到原件页码。
             </p>
           </div>
+          <div className="progress-view-switch" role="group" aria-label="诉请与争点视图">
+            <button
+              type="button"
+              aria-pressed={subView === 'claims'}
+              onClick={() => setSubView('claims')}
+            >
+              诉请清单
+            </button>
+            <button
+              type="button"
+              aria-pressed={subView === 'exposure'}
+              onClick={() => setSubView('exposure')}
+            >
+              风险敞口
+            </button>
+            <button
+              type="button"
+              aria-pressed={subView === 'disputes'}
+              onClick={() => setSubView('disputes')}
+            >
+              争点攻防树
+            </button>
+          </div>
         </div>
         {archived ? (
           <p role="status" className="claims-notice">本案已归档：诉请金额只读，查看与出处预览仍可用。</p>
@@ -127,15 +153,21 @@ function CaseClaims({ caseId }: { caseId: string }) {
             <button type="button" onClick={() => setOverviewError('')}>关闭</button>
           </p>
         ) : null}
-        <ClaimsPanel
-          snapshot={snapshot}
-          onCommand={workspace.run}
-          onOpenSource={openSource}
-          searchCandidates={candidates}
-          readOnly={archived}
-          caseId={caseId}
-          caseTitle={title}
-        />
+        {subView === 'claims' ? (
+          <ClaimsPanel
+            snapshot={snapshot}
+            onCommand={workspace.run}
+            onOpenSource={openSource}
+            searchCandidates={candidates}
+            readOnly={archived}
+            caseId={caseId}
+            caseTitle={title}
+          />
+        ) : subView === 'exposure' ? (
+          <ExposureRangeChart caseId={caseId} readOnly={archived} />
+        ) : (
+          <DisputeTreeView caseId={caseId} readOnly={archived} />
+        )}
       </main>
       {preview ? (
         <SourcePreview key={`${preview.versionId}-${preview.nonce}`} defaultOpen

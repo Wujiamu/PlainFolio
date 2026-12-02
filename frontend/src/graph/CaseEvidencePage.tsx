@@ -2,12 +2,13 @@
  * 真实案件「证据目录」页签：与关系图共用同一份工作区快照（编号唯一来源），
  * 单独列出分组、条目、绑定与待确认复核；导入与 CSV 导出都走真实接口。
  */
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { AppBrand, ThemeSwitcher } from '../components/BrandMark';
 import { CaseNavBar } from '../components/CaseNavBar';
 import { evidenceApi } from '../api/endpoints';
 import { EvidenceCatalogPanel } from './EvidenceCatalogPanel';
+import { EvidenceFactMatrixView } from './EvidenceFactMatrixView';
 import { EvidenceImportPanel } from './EvidenceImportPanel';
 import { createHttpGraphSource } from './httpExecutor';
 import { useGraphWorkspace } from './useGraphWorkspace';
@@ -19,6 +20,7 @@ export default function CaseEvidencePage() {
 }
 
 function CaseEvidence({ caseId }: { caseId: string }) {
+  const [view, setView] = useState<'catalog' | 'matrix'>('catalog');
   const source = useMemo(() => createHttpGraphSource(caseId), [caseId]);
   const workspace = useGraphWorkspace({ caseId, source });
   const { snapshot: ws } = workspace;
@@ -56,6 +58,22 @@ function CaseEvidence({ caseId }: { caseId: string }) {
               证据编号唯一来源：分组与条目调序后，关系图出处立即按「证据{'{组}'}-{'{序}'}」更新。
             </p>
           </div>
+          <div className="progress-view-switch" role="group" aria-label="证据工作台视图">
+            <button
+              type="button"
+              aria-pressed={view === 'catalog'}
+              onClick={() => setView('catalog')}
+            >
+              证据目录
+            </button>
+            <button
+              type="button"
+              aria-pressed={view === 'matrix'}
+              onClick={() => setView('matrix')}
+            >
+              待证事实覆盖矩阵
+            </button>
+          </div>
         </div>
         {ws.archived ? (
           <p role="status" className="graph-archived">
@@ -74,18 +92,22 @@ function CaseEvidence({ caseId }: { caseId: string }) {
             <button type="button" onClick={workspace.dismissError}>关闭</button>
           </p>
         ) : null}
-        <EvidenceCatalogPanel
-          ws={ws}
-          readOnly={ws.archived}
-          run={workspace.run}
-          runAgent={runAgent}
-          exportHref={evidenceApi.exportUrl(caseId)}
-          bundleHref={evidenceApi.bundleUrl(caseId)}
-          importSlot={(
-            <EvidenceImportPanel caseId={caseId} ws={ws} readOnly={ws.archived}
-              onImported={() => { void workspace.reload(); }} />
-          )}
-        />
+        {view === 'catalog' ? (
+          <EvidenceCatalogPanel
+            ws={ws}
+            readOnly={ws.archived}
+            run={workspace.run}
+            runAgent={runAgent}
+            exportHref={evidenceApi.exportUrl(caseId)}
+            bundleHref={evidenceApi.bundleUrl(caseId)}
+            importSlot={(
+              <EvidenceImportPanel caseId={caseId} ws={ws} readOnly={ws.archived}
+                onImported={() => { void workspace.reload(); }} />
+            )}
+          />
+        ) : (
+          <EvidenceFactMatrixView caseId={caseId} readOnly={ws.archived} />
+        )}
       </main>
     </div>
   );

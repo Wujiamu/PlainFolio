@@ -186,6 +186,26 @@ OPERATIONS = [
     ('evidence_accept_change', 'post', '/api/v1/cases/{case_id}/evidence-catalog/changes/{change_id}/accept', 'EvidenceChangeIdInput', 'EvidenceCatalogOut'),
     ('evidence_accept_all', 'post', '/api/v1/cases/{case_id}/evidence-catalog/changes/accept-all', 'EvidenceAcceptAllInput', 'EvidenceCatalogOut'),
     ('evidence_revert_change', 'post', '/api/v1/cases/{case_id}/evidence-catalog/changes/{change_id}/revert', 'EvidenceChangeIdInput', 'EvidenceCatalogOut'),
+    # 多轨事实时间线（Wave 3B: TP-3.5）。
+    ('list_fact_events', 'get', '/api/v1/cases/{case_id}/fact-events', 'FactTimelineQuery', 'FactTimelineOutput'),
+    ('create_fact_event', 'post', '/api/v1/cases/{case_id}/fact-events', 'CreateFactEventInput', 'FactEventOut'),
+    ('update_fact_event', 'patch', '/api/v1/cases/{case_id}/fact-events/{event_id}', 'UpdateFactEventInput', 'FactEventOut'),
+    ('remove_fact_event', 'post', '/api/v1/cases/{case_id}/fact-events/{event_id}/remove', 'RemoveFactEventInput', 'FactEventOut'),
+    # 证据—待证事实二维覆盖矩阵（Wave 3B: TP-3.6）。
+    ('get_evidence_matrix', 'get', '/api/v1/cases/{case_id}/evidence-matrix', 'CaseInput', 'EvidenceMatrixOutput'),
+    ('export_evidence_matrix', 'get', '/api/v1/cases/{case_id}/evidence-matrix/export', 'CaseInput', 'EvidenceMatrixOutput'),
+    ('add_matrix_proposition', 'post', '/api/v1/cases/{case_id}/evidence-matrix/propositions', 'AddMatrixPropositionInput', 'EvidenceMatrixOutput'),
+    ('upsert_matrix_cell', 'post', '/api/v1/cases/{case_id}/evidence-matrix/cells', 'UpsertMatrixCellInput', 'EvidenceMatrixOutput'),
+    ('remove_matrix_cell', 'post', '/api/v1/cases/{case_id}/evidence-matrix/cells/{cell_id}/remove', 'RemoveMatrixCellInput', 'EvidenceMatrixOutput'),
+    # 争点攻防树与风险敞口情景（Wave 3B: TP-3.7 / TP-3.8B）。
+    ('get_claim_exposure', 'get', '/api/v1/cases/{case_id}/claims/exposure', 'CaseInput', 'ClaimExposureOutput'),
+    ('save_claim_scenario', 'post', '/api/v1/cases/{case_id}/claims/scenarios', 'SaveClaimScenarioInput', 'ClaimExposureOutput'),
+    ('remove_claim_scenario', 'post', '/api/v1/cases/{case_id}/claims/scenarios/{scenario_id}/remove', 'RemoveClaimScenarioInput', 'ClaimExposureOutput'),
+    ('get_dispute_tree', 'get', '/api/v1/cases/{case_id}/disputes', 'CaseInput', 'DisputeTreeOutput'),
+    ('add_dispute_node', 'post', '/api/v1/cases/{case_id}/disputes/nodes', 'AddDisputeNodeInput', 'DisputeTreeOutput'),
+    ('update_dispute_node', 'patch', '/api/v1/cases/{case_id}/disputes/nodes/{node_id}', 'UpdateDisputeNodeInput', 'DisputeTreeOutput'),
+    ('remove_dispute_node', 'post', '/api/v1/cases/{case_id}/disputes/nodes/{node_id}/remove', 'RemoveDisputeNodeInput', 'DisputeTreeOutput'),
+    ('review_dispute_node', 'post', '/api/v1/cases/{case_id}/disputes/nodes/{node_id}/review', 'ReviewDisputeNodeInput', 'DisputeTreeOutput'),
 ]
 def contract(name):
     for module in (schemas, chart_export, graph_assist, table_graph_import):
@@ -204,7 +224,8 @@ MULTIPART = {
     'graph_import_table_preview_upload': 'file',
 }
 BINARY_RESPONSE = {'preview_file_version', 'preview_pdf_page', 'download_file_version',
-                   'export_evidence_catalog', 'export_evidence_bundle', 'export_case_time'}
+                   'export_evidence_catalog', 'export_evidence_bundle', 'export_case_time',
+                   'export_evidence_matrix'}
 _, schema = models_json_schema([(model, 'serialization') for model in models] + [(model, 'validation') for model in models], ref_template='#/components/schemas/{model}')
 components = schema['$defs']
 doc = {'openapi': '3.1.0', 'info': {'title': 'Legal Workbench API contract', 'version': '0.1.0'}, 'paths': {}, 'components': {'schemas': components}}
@@ -252,7 +273,7 @@ for operation, method, path, input_name, output_name in OPERATIONS:
     if operation == 'export_chart_citations':
         item['responses']['200']['content'].update(
             {media: {'schema': {'type': 'string'}} for media in ('text/markdown', 'text/csv')})
-    if operation in ('export_evidence_catalog', 'export_case_time'):
+    if operation in ('export_evidence_catalog', 'export_case_time', 'export_evidence_matrix'):
         item['responses']['200']['content'] = {'text/csv': {'schema': {'type': 'string'}}}
     if operation == 'export_evidence_bundle':
         item['responses']['200']['content'] = {'application/zip': {'schema': {'type': 'string', 'format': 'binary'}}}

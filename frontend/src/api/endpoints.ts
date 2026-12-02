@@ -59,6 +59,25 @@ export type ChecklistAlertOut = Schemas['ChecklistAlertOut'];
 export type CaseAlertsOutput = Schemas['CaseAlertsOutput'];
 export type RateCategoryOut = Schemas['RateCategoryOut'];
 export type RateCategoriesOutput = Schemas['RateCategoriesOutput'];
+export type FactEventTrack = Schemas['FactEventOut']['track'];
+export type FactEventOut = Schemas['FactEventOut'];
+export type FactDateCandidateOut = Schemas['FactDateCandidateOut'];
+export type FactTimelineOutput = Schemas['FactTimelineOutput'];
+export type FactMatrixStrength = Schemas['MatrixCellOut']['strength'];
+export type MatrixPropositionOut = Schemas['MatrixPropositionOut'];
+export type MatrixRowOut = Schemas['MatrixRowOut'];
+export type MatrixCellOut = Schemas['MatrixCellOut'];
+export type EvidenceMatrixOutput = Schemas['EvidenceMatrixOutput'];
+export type DisputeNodeKind = Schemas['DisputeNodeOut']['kind'];
+export type DisputeNodeSide = Schemas['DisputeNodeOut']['side'];
+export type DisputeNodeStrength = NonNullable<Schemas['DisputeNodeOut']['strength']>;
+export type DisputeNodeOut = Schemas['DisputeNodeOut'];
+export type DisputeTreeOutput = Schemas['DisputeTreeOutput'];
+export type ScenarioKind = Schemas['ClaimScenarioOut']['scenario_kind'];
+export type ClaimScenarioOut = Schemas['ClaimScenarioOut'];
+export type ExposureTierOut = Schemas['ExposureTierOut'];
+export type CurrencyExposureOut = Schemas['CurrencyExposureOut'];
+export type ClaimExposureOutput = Schemas['ClaimExposureOutput-Output'];
 
 export interface CaseListFilters {
   q?: string;
@@ -628,6 +647,88 @@ export const claimsApi = {
   revertChange: (caseId: string, changeId: string) =>
     api.post<ClaimSnapshotOut>(`/api/v1/cases/${caseId}/claims/changes/${changeId}/revert`,
       { case_id: caseId, change_id: changeId }),
+  exposure: (caseId: string, signal?: AbortSignal) =>
+    api.get<ClaimExposureOutput>(`/api/v1/cases/${caseId}/claims/exposure`, signal),
+  saveScenario: (caseId: string, body: {
+    scenario_kind: ScenarioKind;
+    currency: string;
+    recovery_rate_bps: number;
+    litigation_cost_cents?: number;
+    note?: string | null;
+  }) =>
+    api.post<ClaimExposureOutput>(`/api/v1/cases/${caseId}/claims/scenarios`,
+      { case_id: caseId, ...body }),
+  removeScenario: (caseId: string, scenarioId: string, expectedRevision: number) =>
+    api.post<ClaimExposureOutput>(
+      `/api/v1/cases/${caseId}/claims/scenarios/${scenarioId}/remove`,
+      { case_id: caseId, scenario_id: scenarioId, expected_revision: expectedRevision }),
+};
+
+export const factEventsApi = {
+  list: (
+    caseId: string,
+    params?: { track?: FactEventTrack; from_date?: string; to_date?: string },
+    signal?: AbortSignal,
+  ) =>
+    api.get<FactTimelineOutput>(`/api/v1/cases/${caseId}/fact-events${query(params ?? {})}`, signal),
+  create: (caseId: string, body: Omit<Schemas['CreateFactEventInput'], 'case_id'>) =>
+    api.post<FactEventOut>(`/api/v1/cases/${caseId}/fact-events`, { case_id: caseId, ...body }),
+  update: (
+    caseId: string,
+    eventId: string,
+    body: Omit<Schemas['UpdateFactEventInput'], 'case_id' | 'event_id'>,
+  ) =>
+    api.patch<FactEventOut>(`/api/v1/cases/${caseId}/fact-events/${eventId}`,
+      { case_id: caseId, event_id: eventId, ...body }),
+  remove: (caseId: string, eventId: string, expectedRevision: number) =>
+    api.post<FactEventOut>(`/api/v1/cases/${caseId}/fact-events/${eventId}/remove`,
+      { case_id: caseId, event_id: eventId, expected_revision: expectedRevision }),
+};
+
+export const evidenceMatrixApi = {
+  get: (caseId: string, signal?: AbortSignal) =>
+    api.get<EvidenceMatrixOutput>(`/api/v1/cases/${caseId}/evidence-matrix`, signal),
+  exportUrl: (caseId: string) => `/api/v1/cases/${caseId}/evidence-matrix/export`,
+  addProposition: (caseId: string, body: { title: string; category?: string | null }) =>
+    api.post<EvidenceMatrixOutput>(`/api/v1/cases/${caseId}/evidence-matrix/propositions`,
+      { case_id: caseId, ...body }),
+  upsertCell: (caseId: string, body: Omit<Schemas['UpsertMatrixCellInput'], 'case_id'>) =>
+    api.post<EvidenceMatrixOutput>(`/api/v1/cases/${caseId}/evidence-matrix/cells`,
+      { case_id: caseId, ...body }),
+  removeCell: (caseId: string, cellId: string, expectedRevision: number) =>
+    api.post<EvidenceMatrixOutput>(`/api/v1/cases/${caseId}/evidence-matrix/cells/${cellId}/remove`,
+      { case_id: caseId, cell_id: cellId, expected_revision: expectedRevision }),
+};
+
+export const disputesApi = {
+  tree: (caseId: string, signal?: AbortSignal) =>
+    api.get<DisputeTreeOutput>(`/api/v1/cases/${caseId}/disputes`, signal),
+  addNode: (caseId: string, body: Omit<Schemas['AddDisputeNodeInput'], 'case_id'>) =>
+    api.post<DisputeTreeOutput>(`/api/v1/cases/${caseId}/disputes/nodes`,
+      { case_id: caseId, ...body }),
+  updateNode: (
+    caseId: string,
+    nodeId: string,
+    body: Omit<Schemas['UpdateDisputeNodeInput'], 'case_id' | 'node_id'>,
+  ) =>
+    api.patch<DisputeTreeOutput>(`/api/v1/cases/${caseId}/disputes/nodes/${nodeId}`,
+      { case_id: caseId, node_id: nodeId, ...body }),
+  removeNode: (caseId: string, nodeId: string, expectedRevision: number) =>
+    api.post<DisputeTreeOutput>(`/api/v1/cases/${caseId}/disputes/nodes/${nodeId}/remove`,
+      { case_id: caseId, node_id: nodeId, expected_revision: expectedRevision }),
+  reviewNode: (
+    caseId: string,
+    nodeId: string,
+    expectedRevision: number,
+    reviewState: 'confirmed' | 'rejected',
+  ) =>
+    api.post<DisputeTreeOutput>(`/api/v1/cases/${caseId}/disputes/nodes/${nodeId}/review`,
+      {
+        case_id: caseId,
+        node_id: nodeId,
+        expected_revision: expectedRevision,
+        review_state: reviewState,
+      }),
 };
 
 export const progressApi = {

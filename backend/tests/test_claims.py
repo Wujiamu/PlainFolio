@@ -13,13 +13,13 @@ import pytest
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
-from legal_workbench import claims, consistency, models, progress
+from legal_workbench import claims, consistency, mcp_server, models, progress
 from legal_workbench.errors import ErrorCode, WorkbenchError
 from legal_workbench.schemas import (
     AddClaimGroupInput, AddClaimItemInput, ChangeIdInput, ClaimAcceptAllInput,
     ClaimGroupChanges, ClaimGroupRevisionInput, ClaimItemChanges, ClaimItemRevisionInput,
-    ReorderClaimGroupInput, ReorderClaimItemInput, UpdateClaimGroupInput,
-    UpdateClaimItemInput,
+    RemoveClaimScenarioInput, ReorderClaimGroupInput, ReorderClaimItemInput,
+    SaveClaimScenarioInput, UpdateClaimGroupInput, UpdateClaimItemInput,
 )
 
 from . import factories
@@ -773,3 +773,116 @@ def test_consistency_is_clean_and_detects_claim_corruption(db, store):
     db.commit()
     report = consistency.check_consistency(db, store, case_id=case_id)
     assert "claims_stale_pending_change" in [issue.kind for issue in report.issues]
+
+
+def test_claim_exposure_scenarios_multi_currency_archive_and_mcp_guard(client, db):
+    from .test_api import new_case
+
+    case_id = new_case(client, "TEST-ONLY 敞口案件")
+    case_uuid = uuid.UUID(case_id)
+
+    # 建两个分组：CNY 计入总计(1,000,000分)，USD 不计入总计(500,000分) + 另加一个 CNY 计入总计
+    g_cny = client.post(
+        f"/api/v1/cases/{case_id}/claims/groups",
+        json={"case_id": case_id, "title": "一审本金", "currency": "CNY", "include_in_total": True},
+    )
+    assert g_cny.status_code == 200
+    g_cny_id = g_cny.json()["groups"][0]["id"]
+    client.post(
+        f"/api/v1/cases/{case_id}/claims/items",
+        json={
+            "case_id": case_id,
+            "group_id": g_cny_id,
+            "title": "货款",
+            "category": "principal",
+            "amount_cents": 1_000_000,
+        },
+    )
+
+    g_usd = client.post(
+        f"/api/v1/cases/{case_id}/claims/groups",
+        json={"case_id": case_id, "title": "重叠二审USD", "currency": "USD", "include_in_total": False},
+    )
+    g_usd_id = next(g["id"] for g in g_usd.json()["groups"] if g["currency"] == "USD")
+    client.post(
+        f"/api/v1/cases/{case_id}/claims/items",
+        json={
+            "case_id": case_id,
+            "group_id": g_usd_id,
+            "title": "美元重叠",
+            "category": "principal",
+            "amount_cents": 500_000,
+        },
+    )
+
+    # 保存保守 50% / 成本 1000元(100000分) 与 乐观 90% / 成本 1000元
+    s1 = client.post(
+        f"/api/v1/cases/{case_id}/claims/scenarios",
+        json={
+            "case_id": case_id,
+            "scenario_kind": "conservative",
+            "currency": "CNY",
+            "recovery_rate_bps": 5000,
+            "litigation_cost_cents": 100_000,
+        },
+    )
+    assert s1.status_code == 200, s1.text
+    s2 = client.post(
+        f"/api/v1/cases/{case_id}/claims/scenarios",
+        json={
+            "case_id": case_id,
+            "scenario_kind": "optimistic",
+            "currency": "CNY",
+            "recovery_rate_bps": 9000,
+            "litigation_cost_cents": 100_000,
+        },
+    )
+    assert s2.status_code == 200
+    exp = s2.json()
+    assert "USD" not in exp["currencies"]
+    cny = exp["currencies"]["CNY"]
+    assert cny["gross_cents"] == 1_000_000
+    assert cny["min_net_cents"] == 400_000
+    assert cny["max_net_cents"] == 800_000
+    assert cny["tiers"]["conservative"]["cost_ratio_bps"] == 1000
+
+    # 删除一个情景并验证审计
+    sc_id = exp["scenarios"][0]["id"]
+    sc_rev = exp["scenarios"][0]["revision"]
+    rem = client.post(
+        f"/api/v1/cases/{case_id}/claims/scenarios/{sc_id}/remove",
+        json={"case_id": case_id, "scenario_id": sc_id, "expected_revision": sc_rev},
+    )
+    assert rem.status_code == 200
+    assert len(rem.json()["scenarios"]) == 1
+
+    ops = set(
+        db.execute(
+            select(models.AuditEvent.operation).where(models.AuditEvent.case_id == case_uuid)
+        ).scalars().all()
+    )
+    assert {"claim_scenario.save", "claim_scenario.remove"} <= ops
+
+    # 归档只读
+    ov = client.get(f"/api/v1/cases/{case_id}").json()
+    assert client.post(
+        f"/api/v1/cases/{case_id}/archive",
+        json={"case_id": case_id, "expected_revision": ov["revision"]},
+    ).status_code == 200
+    assert client.post(
+        f"/api/v1/cases/{case_id}/claims/scenarios",
+        json={
+            "case_id": case_id,
+            "scenario_kind": "baseline",
+            "currency": "CNY",
+            "recovery_rate_bps": 7000,
+        },
+    ).status_code == 422
+
+    # MCP @case_guard check
+    tools = {t.name: t for t in mcp_server.server._tool_manager.list_tools()}
+    for name in ("get_claim_exposure", "save_claim_scenario"):
+        assert getattr(tools[name].fn, "__case_guard__", False) is True
+    with pytest.raises(WorkbenchError) as exc:
+        tools["get_claim_exposure"].fn(case_id=str(uuid.uuid4()))
+    assert exc.value.code is ErrorCode.FORBIDDEN
