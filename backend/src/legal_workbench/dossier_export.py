@@ -105,7 +105,7 @@ def _workbench_version() -> str:
     try:
         return importlib.metadata.version("legal-workbench")
     except importlib.metadata.PackageNotFoundError:
-        return "0.1.0"
+        return "0.1.1"
 
 
 def _snapshot_binding(

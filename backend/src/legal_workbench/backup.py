@@ -32,7 +32,7 @@ from .storage import hash_file
 # The manifest used to carry a hard-coded "0002" long after the schema had moved
 # to 0003, so it could not identify the migration state of the dump it described.
 # The revision is read from the database being backed up instead.
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.1.1"
 MANIFEST_NAME = "manifest.json"
 INCOMPLETE_NAME = "INCOMPLETE"
 DB_DUMP_NAME = "database.dump"

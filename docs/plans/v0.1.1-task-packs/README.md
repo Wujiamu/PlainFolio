@@ -115,8 +115,8 @@
 
 | 包号 | 名称 | 推荐执行器 | 前置依赖 | 状态 |
 |---|---|---|---|---|
-| `TP-4.1` | 模块开关、全 MCP `_case_guard` 审计、CLI 与 OpenAPI/TS 对齐 | Executor | Wave 3 全部 | 待派发 |
-| `TP-4.2` | 全仓版本清单同步升至 `0.1.1` 与卫生门禁校验 | Hermes | `TP-4.1` | 待派发 |
+| `TP-4.1` | 模块开关、全 MCP `_case_guard` 审计、CLI 与 OpenAPI/TS 对齐 | Executor | Wave 3 全部 | 已合入（Executor） |
+| `TP-4.2` | 全仓版本清单同步升至 `0.1.1` 与卫生门禁校验 | Hermes | `TP-4.1` | 已合入（Hermes+Executor） |
 | `TP-4.3` | 全量回归、`0009→0012` 升降级备份演练、Chromium 实机与独立双审 | Executor + Subagents | `TP-4.2` | 待派发 |
 | `TP-4.4` | 按封板核对单刷新 L0/L1/`CHANGELOG.md` 并归档变更单 | Executor | `TP-4.3` | 待派发 |
 

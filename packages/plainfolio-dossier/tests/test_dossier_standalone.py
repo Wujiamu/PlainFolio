@@ -575,7 +575,7 @@ def test_plugin_manifest_declares_a_portable_dossier_server():
     manifest = _read_json(PLUGIN_ROOT / "plugin.json")
     assert manifest["$schema"] == PLUGIN_SCHEMA
     assert manifest["name"] == "plainfolio-dossier"
-    assert manifest["version"] == "0.1.0"
+    assert manifest["version"] == "0.1.1"
     assert manifest["description"].strip()
     assert manifest["skills"] == "./skills/"
     assert manifest["mcpServers"] == "./.mcp.json"
@@ -644,12 +644,12 @@ def test_marketplace_indexes_the_dossier_plugin_after_plainfolio():
     catalog = _read_json(MARKETPLACE)
     names = [entry["name"] for entry in catalog["plugins"]]
     assert names[0] == "plainfolio"
-    assert catalog["plugins"][0]["version"] == "0.1.0"
+    assert catalog["plugins"][0]["version"] == "0.1.1"
     assert "plainfolio-dossier" in names
     assert len(names) == len(set(names))
 
     entry = next(item for item in catalog["plugins"] if item["name"] == "plainfolio-dossier")
-    assert entry["version"] == _read_json(PLUGIN_ROOT / "plugin.json")["version"] == "0.1.0"
+    assert entry["version"] == _read_json(PLUGIN_ROOT / "plugin.json")["version"] == "0.1.1"
     assert entry["source"] == {"source": "local", "path": "./plugins/plainfolio-dossier"}
     resolved = (MARKETPLACE.parents[2] / entry["source"]["path"]).resolve()
     assert resolved == PLUGIN_ROOT.resolve()

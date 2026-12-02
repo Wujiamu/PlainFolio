@@ -89,7 +89,7 @@ def test_plugin_manifest_declares_portable_components():
     manifest = _read_json(PLUGIN_ROOT / "plugin.json")
     assert manifest["$schema"] == PLUGIN_SCHEMA
     assert manifest["name"] == "plainfolio"
-    assert manifest["version"] == "0.1.0"
+    assert manifest["version"] == "0.1.1"
     assert manifest["description"].strip()
     assert manifest["skills"] == "./skills/"
     assert manifest["mcpServers"] == "./.mcp.json"

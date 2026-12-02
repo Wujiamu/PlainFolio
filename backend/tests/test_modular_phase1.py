@@ -320,7 +320,7 @@ def test_legal_sops_manifest_is_a_standalone_methodology_plugin():
     manifest = json.loads((SOPS_PLUGIN / "plugin.json").read_text(encoding="utf-8"))
     assert manifest["$schema"] == PLUGIN_SCHEMA
     assert manifest["name"] == "plainfolio-legal-sops"
-    assert manifest["version"] == "0.1.0"
+    assert manifest["version"] == "0.1.1"
     assert manifest["license"] == "Apache-2.0"
     assert manifest["description"].strip()
     assert manifest["skills"] == "./skills/"

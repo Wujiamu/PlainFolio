@@ -335,7 +335,7 @@ wheels = [
 
 [[package]]
 name = "legal-workbench"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },
@@ -578,7 +578,7 @@ wheels = [
 
 [[package]]
 name = "plainfolio-dossier"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "../packages/plainfolio-dossier" }
 dependencies = [
     { name = "mcp" },
@@ -603,7 +603,7 @@ requires-dist = [
 
 [[package]]
 name = "plainfolio-parse"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "../packages/plainfolio-parse" }
 dependencies = [
     { name = "mcp" },
