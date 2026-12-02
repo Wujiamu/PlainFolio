@@ -39,7 +39,7 @@ EXIT_OK = 0
 EXIT_UNEXPECTED = 1
 EXIT_BUSINESS = 2
 
-PARSER_VERSION = "plainfolio-parse/0.1.0"
+PARSER_VERSION = "plainfolio-parse/0.1.1"
 
 
 def _emit(payload: dict) -> None:

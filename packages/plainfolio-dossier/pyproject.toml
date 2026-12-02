@@ -1,6 +1,6 @@
 [project]
 name = "plainfolio-dossier"
-version = "0.1.0"
+version = "0.1.1"
 description = "素章（PlainFolio）法院自动装卷器：零数据库、零后端，按中国法院装订规范生成证据合订卷宗 ZIP（合订 PDF + Word/CSV 目录 + 网上立案分项材料）。"
 readme = "README.md"
 requires-python = ">=3.13,<3.14"

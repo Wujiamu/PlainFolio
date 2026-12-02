@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "plainfolio-legal-sops",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "独立法律方法论插件：不依赖任何工作台、数据库或 MCP 服务，只提供两份可直接执行的办案规程——非标银行流水与多表头对账单的确定性 Python 算账规程，以及对外关系图与诉请金额的实质复核规程。装入任意支持 Agent Skills 的客户端即可使用。",
   "license": "Apache-2.0",
   "keywords": [

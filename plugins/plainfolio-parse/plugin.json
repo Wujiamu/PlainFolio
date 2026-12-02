@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "plainfolio-parse",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "素章（PlainFolio）零数据库离线阅卷解析器的独立 Agent 插件：免装工作台，用 stdio MCP 把本地案卷材料（TXT/DOCX/XLSX/PDF/图片）解析成带页码与工作表锚点的结构化文本与 Obsidian 友好 Markdown，并扫描分币种金额、日期与跨文件强指纹碰撞。默认目录围栏＋原件只读。",
   "license": "Apache-2.0",
   "keywords": [

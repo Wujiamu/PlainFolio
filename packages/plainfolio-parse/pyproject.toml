@@ -1,6 +1,6 @@
 [project]
 name = "plainfolio-parse"
-version = "0.1.0"
+version = "0.1.1"
 description = "素章（PlainFolio）零数据库离线阅卷解析内核：TXT/DOCX/XLSX/PDF/图片解析、本地 OCR 降级、精确金额与日期、跨文件强指纹碰撞排查、表格列预览，附 CLI 与 stdio MCP。"
 readme = "README.md"
 requires-python = ">=3.13,<3.14"

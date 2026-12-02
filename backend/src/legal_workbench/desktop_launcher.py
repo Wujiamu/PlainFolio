@@ -43,7 +43,7 @@ from legal_workbench import backup, config
 from legal_workbench.config import Settings, load_settings, pg_env
 
 APP_NAME = "PlainFolio"
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.1.1"
 
 SUPERUSER = "lwb_super"
 MIGRATOR = "lwb_migrator"

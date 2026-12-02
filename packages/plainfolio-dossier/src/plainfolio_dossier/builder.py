@@ -709,7 +709,7 @@ def _software_version(explicit: str | None = None) -> str:
     try:
         return importlib.metadata.version(PACKAGE_NAME)
     except importlib.metadata.PackageNotFoundError:
-        return "0.1.0"
+        return "0.1.1"
 
 
 def _format_pdf_datetime(dt: datetime) -> str:

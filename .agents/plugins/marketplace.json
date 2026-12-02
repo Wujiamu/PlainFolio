@@ -6,7 +6,7 @@
   "plugins": [
     {
       "name": "plainfolio",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "description": "素章（PlainFolio）本地离线案件工作台的 MCP 服务与办案 Skills：查询案件、材料、索引与出处，保存带引用的分析，导出图表复核审计包；写入一律为待确认提案。",
       "category": "Legal",
       "source": {
@@ -16,7 +16,7 @@
     },
     {
       "name": "plainfolio-legal-sops",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "description": "独立法律方法论 Skills：非标银行流水与多表头对账单的确定性 Python 算账规程、对外关系图与诉请金额的实质复核规程。零代码、零数据库，不需要工作台即可使用。",
       "category": "Legal",
       "source": {
@@ -26,7 +26,7 @@
     },
     {
       "name": "plainfolio-dossier",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "description": "素章（PlainFolio）法院自动装卷器独立插件：零数据库、免装工作台，用 stdio MCP 把本地材料目录装成证据合订卷宗 ZIP（A4 排版、20mm 装订线、精确页码目录、网上立案分项材料），默认目录围栏＋原件只读。",
       "category": "Legal",
       "source": {
@@ -36,7 +36,7 @@
     },
     {
       "name": "plainfolio-parse",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "description": "素章（PlainFolio）离线阅卷解析器独立插件：零数据库、免装工作台，用 stdio MCP 把本地案卷材料解析成带页码/工作表锚点的结构化文本与 Obsidian Markdown，并扫描分币种金额、日期与跨文件强指纹碰撞；默认目录围栏＋原件只读。",
       "category": "Legal",
       "source": {
