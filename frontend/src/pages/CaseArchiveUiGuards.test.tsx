@@ -157,6 +157,7 @@ describe('CaseWorkspacePage 归档只读 UI 守卫', () => {
               kind: 'interpretation',
               body: '待复核',
               reviewed_text: null,
+              bbox: null,
               revision: 0,
               created_at: '2026-11-20T00:00:00Z',
               display_name: '合同.pdf',

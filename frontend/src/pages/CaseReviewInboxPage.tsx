@@ -110,6 +110,7 @@ export default function CaseReviewInboxPage() {
             kind: 'interpretation',
             body: item.excerpt ?? item.summary,
             reviewed_text: null,
+            bbox: null,
             revision: rev,
             created_at: item.created_at,
           },

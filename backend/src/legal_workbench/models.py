@@ -420,6 +420,9 @@ class Annotation(Base):
             "(revision = 0 AND reviewed_text IS NULL) OR "
             "(author = 'agent' AND revision = 1 AND reviewed_text IS NOT NULL)",
             name="ck_annotations_review"),
+        CheckConstraint(
+            "bbox IS NULL OR (jsonb_typeof(bbox) = 'object' AND bbox ?& array['x','y','w','h'])",
+            name="ck_annotations_bbox"),
     )
 
     id: Mapped[uuid.UUID] = uuid_pk()
@@ -430,6 +433,7 @@ class Annotation(Base):
     kind: Mapped[str] = mapped_column(Text)
     body: Mapped[str] = mapped_column(Text)
     reviewed_text: Mapped[str | None] = mapped_column(Text)
+    bbox: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     revision: Mapped[int] = mapped_column(Integer, server_default=sa_text("0"))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now())
@@ -488,7 +492,9 @@ class AuditEvent(Base):
             "'fact_event.create', 'fact_event.update', 'fact_event.remove', "
             "'fact_matrix.add_proposition', 'fact_matrix.upsert_cell', 'fact_matrix.remove_cell', "
             "'dispute.add_node', 'dispute.update_node', 'dispute.remove_node', 'dispute.review_node', "
-            "'claim_scenario.save', 'claim_scenario.remove')",
+            "'claim_scenario.save', 'claim_scenario.remove', "
+            "'coverage_ledger.record', 'review_link.create', 'review_link.update', "
+            "'review_link.remove', 'review_link.scan')",
             name="ck_audit_events_operation"),
     )
 
@@ -1618,6 +1624,126 @@ class ClaimScenario(Base):
     currency: Mapped[str] = mapped_column(Text, nullable=False, server_default=sa_text("'CNY'"))
     recovery_rate_bps: Mapped[int] = mapped_column(Integer, nullable=False)
     litigation_cost_cents: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=sa_text("0"))
+    note: Mapped[str | None] = mapped_column(Text)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa_text("0"))
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+# --- 框选标注、阅卷覆盖度底稿与左右分屏核对台（0012） ------------------------
+
+COVERAGE_READ_SCOPES = ("full", "partial", "unread", "parse_error")
+REVIEW_ANCHOR_KINDS = ("number", "date", "entity", "identifier", "legal_relation")
+REVIEW_LINK_ORIGINS = ("program", "agent", "human")
+
+
+class AnalysisCoverageLedger(Base):
+    __tablename__ = "analysis_coverage_ledgers"
+    __table_args__ = (
+        ForeignKeyConstraint(["case_id"], ["cases.id"], name="fk_coverage_ledgers_case"),
+        ForeignKeyConstraint(
+            ["case_id", "analysis_version_id"],
+            ["analysis_versions.case_id", "analysis_versions.id"],
+            name="fk_coverage_ledgers_version",
+        ),
+        UniqueConstraint("case_id", "id", name="uq_coverage_ledgers_case_id"),
+        UniqueConstraint("case_id", "analysis_version_id", name="uq_coverage_ledgers_version"),
+        enum_check("actor", FACT_EVENT_ACTORS, "ck_coverage_ledgers_actor"),
+    )
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    case_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    analysis_version_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    actor: Mapped[str] = mapped_column(Text, nullable=False, server_default=sa_text("'agent'"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class AnalysisCoverageItem(Base):
+    __tablename__ = "analysis_coverage_items"
+    __table_args__ = (
+        ForeignKeyConstraint(["case_id"], ["cases.id"], name="fk_coverage_items_case"),
+        ForeignKeyConstraint(
+            ["case_id", "ledger_id"],
+            ["analysis_coverage_ledgers.case_id", "analysis_coverage_ledgers.id"],
+            name="fk_coverage_items_ledger",
+        ),
+        ForeignKeyConstraint(
+            ["case_id", "material_id"],
+            ["materials.case_id", "materials.id"],
+            name="fk_coverage_items_material",
+        ),
+        ForeignKeyConstraint(
+            ["case_id", "file_version_id"],
+            ["file_versions.case_id", "file_versions.id"],
+            name="fk_coverage_items_file_version",
+        ),
+        enum_check("read_scope", COVERAGE_READ_SCOPES, "ck_coverage_items_scope"),
+        CheckConstraint(
+            "total_pages IS NULL OR total_pages >= 0",
+            name="ck_coverage_items_total_pages",
+        ),
+        Index("ix_coverage_items_ledger", "case_id", "ledger_id"),
+    )
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    case_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    ledger_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    material_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    file_version_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True))
+    read_scope: Mapped[str] = mapped_column(Text, nullable=False)
+    pages_read: Mapped[list[int]] = mapped_column(JSONB, nullable=False, server_default=sa_text("'[]'::jsonb"))
+    total_pages: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class DocReviewLink(Base):
+    __tablename__ = "doc_review_links"
+    __table_args__ = (
+        ForeignKeyConstraint(["case_id"], ["cases.id"], name="fk_doc_review_links_case"),
+        ForeignKeyConstraint(
+            ["case_id", "analysis_id"],
+            ["analyses.case_id", "analyses.id"],
+            name="fk_doc_review_links_analysis",
+        ),
+        ForeignKeyConstraint(
+            ["case_id", "target_material_id"],
+            ["materials.case_id", "materials.id"],
+            name="fk_doc_review_links_material",
+        ),
+        UniqueConstraint("case_id", "id", name="uq_doc_review_links_case_id"),
+        CheckConstraint("char_length(anchor_text) BETWEEN 1 AND 500", name="ck_doc_review_links_text"),
+        enum_check("anchor_kind", REVIEW_ANCHOR_KINDS, "ck_doc_review_links_kind"),
+        CheckConstraint("char_start >= 0", name="ck_doc_review_links_start"),
+        CheckConstraint("char_end > char_start", name="ck_doc_review_links_end"),
+        CheckConstraint("page_no IS NULL OR page_no >= 1", name="ck_doc_review_links_page"),
+        CheckConstraint(
+            "bbox IS NULL OR (jsonb_typeof(bbox) = 'object' AND bbox ?& array['x','y','w','h'])",
+            name="ck_doc_review_links_bbox",
+        ),
+        enum_check("origin", REVIEW_LINK_ORIGINS, "ck_doc_review_links_origin"),
+        enum_check("status", EVIDENCE_REVIEW_STATES, "ck_doc_review_links_status"),
+        CheckConstraint("revision >= 0", name="ck_doc_review_links_revision"),
+        Index("ix_doc_review_links_case_analysis", "case_id", "analysis_id"),
+    )
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    case_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    analysis_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True))
+    anchor_text: Mapped[str] = mapped_column(Text, nullable=False)
+    anchor_kind: Mapped[str] = mapped_column(Text, nullable=False)
+    char_start: Mapped[int] = mapped_column(Integer, nullable=False)
+    char_end: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_ref: Mapped[str | None] = mapped_column(Text)
+    target_material_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True))
+    page_no: Mapped[int | None] = mapped_column(Integer)
+    bbox: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    origin: Mapped[str] = mapped_column(Text, nullable=False, server_default=sa_text("'program'"))
+    status: Mapped[str] = mapped_column(Text, nullable=False, server_default=sa_text("'pending'"))
     note: Mapped[str | None] = mapped_column(Text)
     revision: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa_text("0"))
     removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

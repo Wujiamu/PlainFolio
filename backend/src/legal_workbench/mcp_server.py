@@ -27,13 +27,13 @@ from typing import Any, Callable, Literal
 
 from mcp.server.fastmcp import FastMCP
 
-from . import (agent_access, analysis, audit, cases, checklists, imports, inbox, jobs,
-               materials, parsing, progress, search, source_notes)
+from . import (agent_access, analysis, audit, cases, checklists, coverage_ledger, imports,
+               inbox, jobs, materials, parsing, progress, search, source_notes)
 from .config import load_settings
 from .db import get_session_factory
 from .errors import ErrorCode, WorkbenchError
 from .modules import ALL_MODULES, parse_enabled_modules
-from .schemas import (CreateAnnotationInput, InitChecklistInput, ListAnnotationsInput,
+from .schemas import (AnnotationBBox, CreateAnnotationInput, InitChecklistInput, ListAnnotationsInput,
                       ReviewStatus, SearchMode, SearchScope, StatementKind, StrictCents,
                       AddNodeInput, AddRelationInput, InsertFragmentInput, LinkNodeInput,
                       LinkTarget, MoveNodeInput, NodeChanges, NodeRevisionInput,
@@ -74,12 +74,14 @@ TOOL_MODULES: dict[str, tuple[str, ...]] = {
     "list_pending_reviews": ("core",),
     "list_fact_events": ("core",),
     "add_fact_event": ("core",),
-    # notes：标注与分析版本。
+    # notes：标注、分析版本与核对台关系锚点。
     "annotate_file": ("notes",),
     "list_annotations": ("notes",),
     "save_analysis": ("notes",),
     "review_analysis": ("notes",),
     "get_analysis_version": ("notes",),
+    "list_review_links": ("notes",),
+    "add_review_link": ("notes",),
     # progress：办案进度读写（确认/撤回仅人工入口）。
     "get_progress": ("progress",),
     "get_progress_rules": ("progress",),
@@ -333,9 +335,14 @@ def search_case(case_id: str, query: str, mode: str = "literal", scope: str = "o
 @_case_guard
 def read_source(case_id: str, source_ref: str, context_chars: int = 200) -> dict[str, Any]:
     """按 source_ref 读取不可变片段及前后上下文。"""
+    case_uuid = _uuid(case_id, "case_id")
     result = _run(lambda s: search.read_source(
-        s, case_id=_uuid(case_id, "case_id"), source_ref=_uuid(source_ref, "source_ref"),
+        s, case_id=case_uuid, source_ref=_uuid(source_ref, "source_ref"),
         context_chars=context_chars))
+    if result.file_version_id is not None:
+        raw_page = (result.locator or {}).get("page")
+        page_num = raw_page if isinstance(raw_page, int) and not isinstance(raw_page, bool) else None
+        coverage_ledger.record_read(case_uuid, result.file_version_id, page=page_num)
     return result.model_dump(mode="json")
 
 
@@ -343,10 +350,12 @@ def read_source(case_id: str, source_ref: str, context_chars: int = 200) -> dict
 @_case_guard
 def annotate_file(case_id: uuid.UUID, file_version_id: uuid.UUID,
                   kind: Literal["transcription", "interpretation"], body: str,
-                  page: int | None = None) -> dict[str, Any]:
-    """保存本地 Agent 标注，供承办人对照固定文件版本复核。"""
+                  page: int | None = None,
+                  bbox: dict[str, float] | None = None) -> dict[str, Any]:
+    """保存本地 Agent 标注，供承办人对照固定文件版本复核（支持可选 bbox 归一化框选）。"""
+    parsed_bbox = AnnotationBBox(**bbox) if bbox is not None else None
     payload = CreateAnnotationInput(case_id=case_id, file_version_id=file_version_id,
-                                    page=page, kind=kind, body=body)
+                                    page=page, kind=kind, body=body, bbox=parsed_bbox)
     return _run(lambda session: source_notes.create_annotation(
         session, payload, author="agent", storage=_storage())).model_dump(mode="json")
 
@@ -401,13 +410,22 @@ def list_pending_reviews(case_id: str, domain: str | None = None,
 def save_analysis(case_id: str, title: str, content: str, statement_kind: str,
                   source_refs: list[str], analysis_id: str | None = None,
                   expected_revision: int | None = None) -> dict[str, Any]:
-    """保存分析成果（Markdown 正文 + 来源引用），每次保存生成新版本。"""
-    result = _run(lambda s: analysis.save_analysis(
-        s, _storage(), case_id=_uuid(case_id, "case_id"), title=title, content=content,
-        statement_kind=StatementKind(statement_kind),
-        source_refs=[_uuid(ref, "source_ref") for ref in source_refs],
-        analysis_id=_uuid(analysis_id, "analysis_id") if analysis_id else None,
-        expected_revision=expected_revision))
+    """保存分析成果（Markdown 正文 + 来源引用），每次保存生成新版本，并自动记录客观阅卷覆盖度底稿。"""
+    case_uuid = _uuid(case_id, "case_id")
+
+    def _op(s):
+        saved = analysis.save_analysis(
+            s, _storage(), case_id=case_uuid, title=title, content=content,
+            statement_kind=StatementKind(statement_kind),
+            source_refs=[_uuid(ref, "source_ref") for ref in source_refs],
+            analysis_id=_uuid(analysis_id, "analysis_id") if analysis_id else None,
+            expected_revision=expected_revision)
+        coverage_ledger.record_ledger_for_version(
+            s, case_id=case_uuid, analysis_version_id=saved.version_id, actor="agent"
+        )
+        return saved
+
+    result = _run(_op)
     return result.model_dump(mode="json")
 
 
@@ -1331,6 +1349,54 @@ def save_claim_scenario(
         note=note,
     )
     return _run(lambda s: claims.save_scenario(s, payload)).model_dump(mode="json")
+
+
+@server.tool()
+@_case_guard
+def list_review_links(case_id: str, analysis_id: str | None = None) -> dict[str, Any]:
+    """读取左右分屏文件核对台的已登记锚点。"""
+    from . import review_workbench
+
+    return _run(
+        lambda s: review_workbench.list_links(
+            s,
+            _uuid(case_id, "case_id"),
+            analysis_id=_uuid(analysis_id, "analysis_id") if analysis_id else None,
+        )
+    ).model_dump(mode="json")
+
+
+@server.tool()
+@_case_guard
+def add_review_link(
+    case_id: str,
+    anchor_text: str,
+    anchor_kind: Literal["number", "date", "entity", "identifier", "legal_relation"],
+    char_start: int,
+    char_end: int,
+    analysis_id: str | None = None,
+    source_ref: str | None = None,
+    target_material_id: str | None = None,
+    page_no: int | None = None,
+    note: str | None = None,
+) -> dict[str, Any]:
+    """写入分屏核对台锚点候选（含 legal_relation 法律关系归纳锚点，agent 写入默认 pending 待确认）。"""
+    from . import review_workbench
+    from .schemas import CreateReviewLinkInput
+
+    payload = CreateReviewLinkInput(
+        case_id=_uuid(case_id, "case_id"),
+        analysis_id=_uuid(analysis_id, "analysis_id") if analysis_id else None,
+        anchor_text=anchor_text,
+        anchor_kind=anchor_kind,
+        char_start=char_start,
+        char_end=char_end,
+        source_ref=source_ref,
+        target_material_id=_uuid(target_material_id, "target_material_id") if target_material_id else None,
+        page_no=page_no,
+        note=note,
+    )
+    return _run(lambda s: review_workbench.create_link(s, payload, origin="agent")).model_dump(mode="json")
 
 
 # Registration is complete at this point, so the fence audit can run once at

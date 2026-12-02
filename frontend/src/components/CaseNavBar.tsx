@@ -5,7 +5,14 @@ import { isModuleEnabled, useEnabledModules } from '../modules';
 import type { ModuleName } from '../modules';
 
 export type WorkspaceTab = 'overview' | 'material' | 'search' | 'analysis' | 'annotations';
-export type CaseNavKey = WorkspaceTab | 'inbox' | 'progress' | 'graph' | 'evidence' | 'claims';
+export type CaseNavKey =
+  | WorkspaceTab
+  | 'inbox'
+  | 'progress'
+  | 'graph'
+  | 'evidence'
+  | 'claims'
+  | 'review-workbench';
 
 const WORKSPACE_TABS: readonly { key: WorkspaceTab; label: string; module?: ModuleName }[] = [
   { key: 'overview', label: '案件概览' },
@@ -26,6 +33,7 @@ const ROUTE_TABS: readonly {
   { key: 'graph', label: '关系图', suffix: 'graph', module: 'graph' },
   { key: 'evidence', label: '证据目录', suffix: 'evidence', module: 'evidence' },
   { key: 'claims', label: '诉请金额', suffix: 'claims', module: 'claims' },
+  { key: 'review-workbench', label: '核对台', suffix: 'review-workbench', module: 'notes' },
 ];
 
 export function isWorkspaceTab(value: string | null): value is WorkspaceTab {

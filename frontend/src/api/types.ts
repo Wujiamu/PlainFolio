@@ -580,6 +580,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cases/{case_id}/file-versions/{file_version_id}/boxed-excerpt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["export_boxed_excerpt"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cases/{case_id}/file-versions/{file_version_id}/download": {
         parameters: {
             query?: never;
@@ -2772,6 +2788,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cases/{case_id}/analyses/{analysis_id}/versions/{version_id}/coverage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_analysis_coverage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cases/{case_id}/review-links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_review_links"];
+        put?: never;
+        post: operations["create_review_link"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cases/{case_id}/review-links/scan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["scan_review_document"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cases/{case_id}/review-links/{link_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["update_review_link"];
+        trace?: never;
+    };
+    "/api/v1/cases/{case_id}/review-links/{link_id}/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["remove_review_link"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -3401,6 +3497,17 @@ export interface components {
              */
             created_at: string;
         };
+        /** AnnotationBBox */
+        AnnotationBBox: {
+            /** X */
+            x: number;
+            /** Y */
+            y: number;
+            /** W */
+            w: number;
+            /** H */
+            h: number;
+        };
         /** AnnotationOutput */
         AnnotationOutput: {
             /**
@@ -3425,6 +3532,8 @@ export interface components {
             kind: "transcription" | "interpretation";
             /** Body */
             body: string;
+            /** @default null */
+            bbox: components["schemas"]["AnnotationBBox"] | null;
             /**
              * Annotation Id
              * Format: uuid
@@ -3506,6 +3615,32 @@ export interface components {
             exact_values: components["schemas"]["AssistExactValue"][];
             /** Match Terms */
             match_terms: string[];
+        };
+        /** BoxedExcerptQuery */
+        BoxedExcerptQuery: {
+            /**
+             * Case Id
+             * Format: uuid
+             */
+            case_id: string;
+            /**
+             * File Version Id
+             * Format: uuid
+             */
+            file_version_id: string;
+            /**
+             * Page
+             * @default null
+             */
+            page: number | null;
+            /** X */
+            x: number;
+            /** Y */
+            y: number;
+            /** W */
+            w: number;
+            /** H */
+            h: number;
         };
         /** BridgeOccurrence */
         BridgeOccurrence: {
@@ -4923,6 +5058,61 @@ export interface components {
             /** Material Ids */
             material_ids: string[];
         };
+        /** CoverageItemOut */
+        CoverageItemOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Material Id
+             * Format: uuid
+             */
+            material_id: string;
+            /** Material Title */
+            material_title: string;
+            /** File Version Id */
+            file_version_id: string | null;
+            /**
+             * Read Scope
+             * @enum {string}
+             */
+            read_scope: "full" | "partial" | "unread" | "parse_error";
+            /** Pages Read */
+            pages_read: number[];
+            /** Total Pages */
+            total_pages: number | null;
+        };
+        /** CoverageLedgerOut */
+        CoverageLedgerOut: {
+            /** Ledger Id */
+            ledger_id: string | null;
+            /**
+             * Case Id
+             * Format: uuid
+             */
+            case_id: string;
+            /**
+             * Analysis Version Id
+             * Format: uuid
+             */
+            analysis_version_id: string;
+            /** Actor */
+            actor: ("human" | "agent") | null;
+            /** Created At */
+            created_at: string | null;
+            /** Full Count */
+            full_count: number;
+            /** Partial Count */
+            partial_count: number;
+            /** Unread Count */
+            unread_count: number;
+            /** Parse Error Count */
+            parse_error_count: number;
+            /** Items */
+            items: components["schemas"]["CoverageItemOut"][];
+        };
         /** CoverageMatrixQuery */
         CoverageMatrixQuery: {
             /**
@@ -4955,6 +5145,8 @@ export interface components {
             kind: "transcription" | "interpretation";
             /** Body */
             body: string;
+            /** @default null */
+            bbox: components["schemas"]["AnnotationBBox"] | null;
         };
         /** CreateCaseInput */
         CreateCaseInput: {
@@ -5061,6 +5253,52 @@ export interface components {
              * @default null
              */
             request_key: string | null;
+        };
+        /** CreateReviewLinkInput */
+        CreateReviewLinkInput: {
+            /**
+             * Case Id
+             * Format: uuid
+             */
+            case_id: string;
+            /**
+             * Analysis Id
+             * @default null
+             */
+            analysis_id: string | null;
+            /** Anchor Text */
+            anchor_text: string;
+            /**
+             * Anchor Kind
+             * @enum {string}
+             */
+            anchor_kind: "number" | "date" | "entity" | "identifier" | "legal_relation";
+            /** Char Start */
+            char_start: number;
+            /** Char End */
+            char_end: number;
+            /**
+             * Source Ref
+             * @default null
+             */
+            source_ref: string | null;
+            /**
+             * Target Material Id
+             * @default null
+             */
+            target_material_id: string | null;
+            /**
+             * Page No
+             * @default null
+             */
+            page_no: number | null;
+            /** @default null */
+            bbox: components["schemas"]["AnnotationBBox"] | null;
+            /**
+             * Note
+             * @default null
+             */
+            note: string | null;
         };
         /** CreateSnapshotInput */
         CreateSnapshotInput: {
@@ -5383,6 +5621,63 @@ export interface components {
             weak_node_ids: string[];
             /** Pending Count */
             pending_count: number;
+        };
+        /** DocReviewLinkOut */
+        DocReviewLinkOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Case Id
+             * Format: uuid
+             */
+            case_id: string;
+            /** Analysis Id */
+            analysis_id: string | null;
+            /** Anchor Text */
+            anchor_text: string;
+            /**
+             * Anchor Kind
+             * @enum {string}
+             */
+            anchor_kind: "number" | "date" | "entity" | "identifier" | "legal_relation";
+            /** Char Start */
+            char_start: number;
+            /** Char End */
+            char_end: number;
+            /** Source Ref */
+            source_ref: string | null;
+            /** Target Material Id */
+            target_material_id: string | null;
+            /**
+             * Target File Version Id
+             * @default null
+             */
+            target_file_version_id: string | null;
+            /**
+             * Target Material Title
+             * @default null
+             */
+            target_material_title: string | null;
+            /** Page No */
+            page_no: number | null;
+            bbox: components["schemas"]["AnnotationBBox"] | null;
+            /**
+             * Origin
+             * @enum {string}
+             */
+            origin: "program" | "agent" | "human";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "confirmed" | "pending" | "rejected";
+            /** Note */
+            note: string | null;
+            /** Revision */
+            revision: number;
         };
         /** EntityCandidate */
         EntityCandidate: {
@@ -6380,6 +6675,24 @@ export interface components {
             /** Source Refs */
             source_refs: string[];
             review_status: components["schemas"]["ReviewStatus"];
+        };
+        /** GetCoverageLedgerInput */
+        GetCoverageLedgerInput: {
+            /**
+             * Case Id
+             * Format: uuid
+             */
+            case_id: string;
+            /**
+             * Analysis Id
+             * Format: uuid
+             */
+            analysis_id: string;
+            /**
+             * Version Id
+             * Format: uuid
+             */
+            version_id: string;
         };
         /** GetIndexStatusInput */
         GetIndexStatusInput: {
@@ -7421,7 +7734,18 @@ export interface components {
             file_version_id: string | null;
         };
         /** ListAnnotationsOutput */
-        ListAnnotationsOutput: {
+        "ListAnnotationsOutput-Input": {
+            /** Items */
+            items: components["schemas"]["AnnotationOutput"][];
+            /** Offset */
+            offset: number;
+            /** Limit */
+            limit: number;
+            /** Total */
+            total: number;
+        };
+        /** ListAnnotationsOutput */
+        "ListAnnotationsOutput-Output": {
             /** Items */
             items: components["schemas"]["AnnotationOutput"][];
             /** Offset */
@@ -7604,6 +7928,19 @@ export interface components {
             case_total: number;
             /** Categories */
             categories: string[];
+        };
+        /** ListReviewLinksQuery */
+        ListReviewLinksQuery: {
+            /**
+             * Case Id
+             * Format: uuid
+             */
+            case_id: string;
+            /**
+             * Analysis Id
+             * @default null
+             */
+            analysis_id: string | null;
         };
         /** MatchedEntity */
         MatchedEntity: {
@@ -8669,6 +9006,21 @@ export interface components {
              */
             relation_id: string;
         };
+        /** RemoveReviewLinkInput */
+        RemoveReviewLinkInput: {
+            /**
+             * Case Id
+             * Format: uuid
+             */
+            case_id: string;
+            /**
+             * Link Id
+             * Format: uuid
+             */
+            link_id: string;
+            /** Expected Revision */
+            expected_revision: number;
+        };
         /** RemoveSourceInput */
         RemoveSourceInput: {
             /**
@@ -9016,6 +9368,28 @@ export interface components {
          * @enum {string}
          */
         ReviewStatus: "pending" | "approved" | "rejected";
+        /** ReviewWorkbenchOutput */
+        "ReviewWorkbenchOutput-Input": {
+            /** Links */
+            links: components["schemas"]["DocReviewLinkOut"][];
+            /** Pending Count */
+            pending_count: number;
+            /** Confirmed Count */
+            confirmed_count: number;
+            /** Rejected Count */
+            rejected_count: number;
+        };
+        /** ReviewWorkbenchOutput */
+        "ReviewWorkbenchOutput-Output": {
+            /** Links */
+            links: components["schemas"]["DocReviewLinkOut"][];
+            /** Pending Count */
+            pending_count: number;
+            /** Confirmed Count */
+            confirmed_count: number;
+            /** Rejected Count */
+            rejected_count: number;
+        };
         /** RevisionOutput */
         RevisionOutput: {
             /** Revision */
@@ -9131,6 +9505,24 @@ export interface components {
              * @default false
              */
             is_default: boolean;
+        };
+        /** ScanReviewDocumentInput */
+        ScanReviewDocumentInput: {
+            /**
+             * Case Id
+             * Format: uuid
+             */
+            case_id: string;
+            /**
+             * Analysis Id
+             * @default null
+             */
+            analysis_id: string | null;
+            /**
+             * Document Text
+             * @default null
+             */
+            document_text: string | null;
         };
         /** SearchCaseInput */
         SearchCaseInput: {
@@ -10383,6 +10775,48 @@ export interface components {
             /** Expected Revision */
             expected_revision: number;
             changes: components["schemas"]["RelationChanges"];
+        };
+        /** UpdateReviewLinkInput */
+        UpdateReviewLinkInput: {
+            /**
+             * Case Id
+             * Format: uuid
+             */
+            case_id: string;
+            /**
+             * Link Id
+             * Format: uuid
+             */
+            link_id: string;
+            /** Expected Revision */
+            expected_revision: number;
+            /**
+             * Status
+             * @default null
+             */
+            status: ("confirmed" | "pending" | "rejected") | null;
+            /**
+             * Source Ref
+             * @default null
+             */
+            source_ref: string | null;
+            /**
+             * Target Material Id
+             * @default null
+             */
+            target_material_id: string | null;
+            /**
+             * Page No
+             * @default null
+             */
+            page_no: number | null;
+            /** @default null */
+            bbox: components["schemas"]["AnnotationBBox"] | null;
+            /**
+             * Note
+             * @default null
+             */
+            note: string | null;
         };
         /** UpsertGroupInput */
         UpsertGroupInput: {
@@ -11901,7 +12335,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ListAnnotationsOutput"];
+                    "application/json": components["schemas"]["ListAnnotationsOutput-Output"];
                 };
             };
             /** @description Structured error */
@@ -13882,6 +14316,98 @@ export interface operations {
         parameters: {
             query: {
                 page: number;
+            };
+            header?: never;
+            path: {
+                case_id: string;
+                file_version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": string;
+                };
+            };
+            /** @description Structured error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    export_boxed_excerpt: {
+        parameters: {
+            query: {
+                page?: number | null;
+                x: number;
+                y: number;
+                w: number;
+                h: number;
             };
             header?: never;
             path: {
@@ -26525,6 +27051,546 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DisputeTreeOutput"];
+                };
+            };
+            /** @description Structured error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    get_analysis_coverage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                case_id: string;
+                analysis_id: string;
+                version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoverageLedgerOut"];
+                };
+            };
+            /** @description Structured error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    list_review_links: {
+        parameters: {
+            query?: {
+                analysis_id?: string | null;
+            };
+            header?: never;
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewWorkbenchOutput-Output"];
+                };
+            };
+            /** @description Structured error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    create_review_link: {
+        parameters: {
+            query?: never;
+            header: {
+                Origin: string;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateReviewLinkInput"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewWorkbenchOutput-Output"];
+                };
+            };
+            /** @description Structured error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    scan_review_document: {
+        parameters: {
+            query?: never;
+            header: {
+                Origin: string;
+            };
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScanReviewDocumentInput"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewWorkbenchOutput-Output"];
+                };
+            };
+            /** @description Structured error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    update_review_link: {
+        parameters: {
+            query?: never;
+            header: {
+                Origin: string;
+            };
+            path: {
+                case_id: string;
+                link_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateReviewLinkInput"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewWorkbenchOutput-Output"];
+                };
+            };
+            /** @description Structured error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    remove_review_link: {
+        parameters: {
+            query?: never;
+            header: {
+                Origin: string;
+            };
+            path: {
+                case_id: string;
+                link_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RemoveReviewLinkInput"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewWorkbenchOutput-Output"];
                 };
             };
             /** @description Structured error */

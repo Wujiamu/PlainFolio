@@ -57,4 +57,24 @@ describe('SourcePreview', () => {
     expect(frame.getAttribute('src')).toBe(`${BASE}/preview`);
     expect(within(dialog).queryByRole('status')).toBeNull();
   });
+
+  it('传入归一化 bbox 时在图上渲染红框叠加层并展示带框摘录 PNG 下载链接', () => {
+    render(
+      <SourcePreview
+        caseId={CASE}
+        versionId={VERSION}
+        name="TEST-ONLY 合同.pdf"
+        page={2}
+        bbox={{ x: 0.1, y: 0.2, w: 0.4, h: 0.25 }}
+        defaultOpen
+      />,
+    );
+    const dialog = screen.getByRole('dialog', { name: '原件预览' });
+    const overlay = within(dialog).getByTestId('bbox-overlay');
+    expect(overlay.style.left).toBe('10%');
+    expect(overlay.style.width).toBe('40%');
+    const boxed = within(dialog).getByRole('link', { name: '导出带框摘录 PNG' }) as HTMLAnchorElement;
+    expect(boxed.getAttribute('href')).toContain(`${BASE}/boxed-excerpt`);
+    expect(boxed.getAttribute('href')).toContain('page=2');
+  });
 });

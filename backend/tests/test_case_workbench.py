@@ -281,3 +281,56 @@ def test_update_schedule_records_case_schedule_audit_event(client, db):
         for row in db.query(models.AuditEvent).filter(models.AuditEvent.case_id == case_id).all()
     ]
     assert "case.schedule" in ops
+
+
+def test_annotation_bbox_validation_and_boxed_excerpt_png_export(client, db, store):
+    from io import BytesIO
+    from PIL import Image
+    from .factories import build_material_with_storage
+
+    buf = BytesIO()
+    Image.new("RGB", (60, 40), (255, 255, 255)).save(buf, format="PNG")
+    built = build_material_with_storage(db, store, content=buf.getvalue(), name="TEST-ONLY 收据.png")
+    case_id = str(built["case_id"])
+    fv_id = str(built["file_version_id"])
+
+    # 越界 bbox 必须被 Pydantic 拒绝 (422)
+    bad = client.post(
+        f"/api/v1/cases/{case_id}/annotations",
+        json={
+            "case_id": case_id,
+            "file_version_id": fv_id,
+            "kind": "transcription",
+            "body": "越界框选",
+            "bbox": {"x": 0.8, "y": 0.2, "w": 0.5, "h": 0.3},
+        },
+    )
+    assert bad.status_code == 422
+
+    # 合法归一化 bbox 保存并在列表返回
+    good = client.post(
+        f"/api/v1/cases/{case_id}/annotations",
+        json={
+            "case_id": case_id,
+            "file_version_id": fv_id,
+            "kind": "transcription",
+            "body": "印章区域签字",
+            "bbox": {"x": 0.1, "y": 0.2, "w": 0.4, "h": 0.3},
+        },
+    )
+    assert good.status_code == 200, good.text
+    assert good.json()["bbox"] == {"x": 0.1, "y": 0.2, "w": 0.4, "h": 0.3}
+
+    listed = client.get(f"/api/v1/cases/{case_id}/annotations")
+    assert listed.status_code == 200
+    assert listed.json()["items"][0]["bbox"] == {"x": 0.1, "y": 0.2, "w": 0.4, "h": 0.3}
+
+    # 带框局部摘录导出接口返回带红框的有效 PNG
+    exported = client.get(
+        f"/api/v1/cases/{case_id}/file-versions/{fv_id}/boxed-excerpt",
+        params={"x": 0.1, "y": 0.2, "w": 0.4, "h": 0.3},
+    )
+    assert exported.status_code == 200, exported.text
+    assert exported.headers["content-type"].startswith("image/png")
+    img_out = Image.open(BytesIO(exported.content))
+    assert img_out.size == (60, 40)

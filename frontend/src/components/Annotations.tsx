@@ -109,11 +109,15 @@ export function AnnotationDetail({ item, archived = false, onReviewed }: {
   }
   return <article className="source-card">
     <h3>{item.display_name}</h3>
-    <p className="muted">{annotationLabel(item)}</p>
+    <p className="muted">
+      {annotationLabel(item)}
+      {item.bbox ? ' · 含区域框选' : ''}
+    </p>
     <div className="work-actions">
       <SourcePreview key={item.annotation_id} caseId={item.case_id} versionId={item.file_version_id}
         name={item.display_name} page={item.page ?? undefined} original={false}
         annotationId={item.annotation_id} archived={archived}
+        bbox={item.bbox ?? null}
         excerpt={item.reviewed_text ?? item.body} />
       <Button variant="quiet" disabled={archived} onClick={() => setSendOpen(true)}>
         送入关系图

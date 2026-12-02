@@ -135,6 +135,11 @@ OPERATIONS = (
     "dispute.review_node",
     "claim_scenario.save",
     "claim_scenario.remove",
+    "coverage_ledger.record",
+    "review_link.create",
+    "review_link.update",
+    "review_link.remove",
+    "review_link.scan",
 )
 
 _actor: contextvars.ContextVar[str] = contextvars.ContextVar("lwb_audit_actor", default="local")

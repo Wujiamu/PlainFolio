@@ -15,7 +15,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import FileResponse, PlainTextResponse, Response
-from PIL import Image
+from PIL import Image, ImageDraw
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -206,6 +206,78 @@ def preview_pdf_page(case_id: str, file_version_id: str, page: int = Query(ge=1)
         except (pdfium.PdfiumError, ValueError, FileNotFoundError) as exc:
             raise WorkbenchError(ErrorCode.UNSUPPORTED_FORMAT, "无法读取 PDF 页面") from exc
     return Response(output.getvalue(), media_type="image/png")
+
+
+@router.get("/file-versions/{file_version_id}/boxed-excerpt")
+def export_boxed_excerpt(
+    case_id: str,
+    file_version_id: str,
+    page: int | None = Query(None, ge=1),
+    x: float = Query(ge=0.0, le=1.0),
+    y: float = Query(ge=0.0, le=1.0),
+    w: float = Query(gt=0.0, le=1.0),
+    h: float = Query(gt=0.0, le=1.0),
+    session: Session = Depends(get_db),
+    storage: Storage = Depends(get_storage),
+) -> Response:
+    """TP-3.10: 在原件 PDF 页或图像上绘制红色定位框并导出 PNG。"""
+    if x + w > 1.0001 or y + h > 1.0001:
+        raise WorkbenchError(ErrorCode.INVALID_INPUT, "框选坐标超出归一化 [0, 1] 边界")
+    version = _version_or_error(session, uuid_of(case_id, "case_id"), uuid_of(file_version_id, "file_version_id"))
+    stored = _stored_or_error(session, version)
+    _check_readable(storage, stored)
+    path = storage.managed_path(stored.relative_path)
+    suffix = _suffix(stored)
+
+    pil_img: Image.Image
+    if suffix == ".pdf":
+        target_page = page or 1
+        with pdf_lock:
+            try:
+                with pdfium.PdfDocument(path) as document:
+                    if target_page > len(document):
+                        raise WorkbenchError(ErrorCode.NOT_FOUND, "PDF 中没有该页")
+                    sheet = document[target_page - 1]
+                    try:
+                        pw, ph = sheet.get_size()
+                        bitmap = sheet.render(scale=min(2, 1800 / max(pw, ph, 1)))
+                        try:
+                            pil_img = bitmap.to_pil().convert("RGB")
+                        finally:
+                            bitmap.close()
+                    finally:
+                        sheet.close()
+            except (pdfium.PdfiumError, ValueError, FileNotFoundError) as exc:
+                raise WorkbenchError(ErrorCode.UNSUPPORTED_FORMAT, "无法读取 PDF 页面") from exc
+    elif suffix in INLINE_IMAGE_TYPES or suffix in {".tif", ".tiff", ".bmp"}:
+        try:
+            with Image.open(path) as src:
+                if src.width * src.height > 50_000_000:
+                    raise WorkbenchError(ErrorCode.UNSUPPORTED_FORMAT, "图片过大，无法导出摘录")
+                pil_img = src.convert("RGB")
+        except (EOFError, OSError, Image.DecompressionBombError) as exc:
+            raise WorkbenchError(ErrorCode.UNSUPPORTED_FORMAT, "无法读取图片原件") from exc
+    else:
+        raise WorkbenchError(ErrorCode.UNSUPPORTED_FORMAT, "仅 PDF 或图像支持带框摘录导出")
+
+    img_w, img_h = pil_img.size
+    x0 = max(0, min(img_w - 1, int(round(x * img_w))))
+    y0 = max(0, min(img_h - 1, int(round(y * img_h))))
+    x1 = max(x0 + 1, min(img_w - 1, int(round((x + w) * img_w))))
+    y1 = max(y0 + 1, min(img_h - 1, int(round((y + h) * img_h))))
+    draw = ImageDraw.Draw(pil_img)
+    stroke = max(3, min(8, int(round(min(img_w, img_h) * 0.004))))
+    draw.rectangle([x0, y0, x1, y1], outline=(220, 38, 38), width=stroke)
+    out = BytesIO()
+    pil_img.save(out, format="PNG")
+    return Response(
+        out.getvalue(),
+        media_type="image/png",
+        headers={
+            "Content-Disposition": _content_disposition("attachment", f"excerpt-p{page or 1}.png"),
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.get("/file-versions/{file_version_id}/download")

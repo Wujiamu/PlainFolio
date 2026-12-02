@@ -20,7 +20,7 @@ def _output(row, name) -> AnnotationOutput:
     return AnnotationOutput(
         annotation_id=row.id, case_id=row.case_id, file_version_id=row.file_version_id,
         page=row.page, author=row.author, kind=row.kind, body=row.body,
-        reviewed_text=row.reviewed_text, revision=row.revision,
+        bbox=row.bbox, reviewed_text=row.reviewed_text, revision=row.revision,
         created_at=row.created_at, display_name=name)
 
 
@@ -56,8 +56,11 @@ def create_annotation(session: Session, payload: CreateAnnotationInput, *,
     cases.lock_case_writable(
         session, payload.case_id, archived_message="案件已归档，标注只读；如需修改请先取消归档"
     )
-    row = models.Annotation(case_id=payload.case_id, file_version_id=version.id,
-                            author=author, kind=payload.kind, body=body, page=payload.page)
+    row = models.Annotation(
+        case_id=payload.case_id, file_version_id=version.id,
+        author=author, kind=payload.kind, body=body, page=payload.page,
+        bbox=payload.bbox.model_dump() if payload.bbox is not None else None,
+    )
     session.add(row)
     session.flush()
     result = _output(row, session.get(models.Material, version.material_id).display_name)

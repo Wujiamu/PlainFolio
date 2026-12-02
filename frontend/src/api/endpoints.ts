@@ -78,6 +78,12 @@ export type ClaimScenarioOut = Schemas['ClaimScenarioOut'];
 export type ExposureTierOut = Schemas['ExposureTierOut'];
 export type CurrencyExposureOut = Schemas['CurrencyExposureOut'];
 export type ClaimExposureOutput = Schemas['ClaimExposureOutput-Output'];
+export type AnnotationBBox = Schemas['AnnotationBBox'];
+export type CoverageItemOut = Schemas['CoverageItemOut'];
+export type CoverageLedgerOut = Schemas['CoverageLedgerOut'];
+export type ReviewAnchorKind = Schemas['DocReviewLinkOut']['anchor_kind'];
+export type DocReviewLinkOut = Schemas['DocReviewLinkOut'];
+export type ReviewWorkbenchOutput = Schemas['ReviewWorkbenchOutput-Output'];
 
 export interface CaseListFilters {
   q?: string;
@@ -297,6 +303,19 @@ export const materialsApi = {
         left_version_id: leftVersionId,
         right_version_id: rightVersionId,
       })}`, signal),
+  boxedExcerptUrl: (
+    caseId: string,
+    fileVersionId: string,
+    bbox: AnnotationBBox,
+    page?: number,
+  ) =>
+    `/api/v1/cases/${caseId}/file-versions/${fileVersionId}/boxed-excerpt${query({
+      page,
+      x: bbox.x,
+      y: bbox.y,
+      w: bbox.w,
+      h: bbox.h,
+    })}`,
 };
 
 export const searchApi = {
@@ -338,6 +357,46 @@ export const analysisApi = {
   version: (caseId: string, analysisId: string, versionId: string, signal?: AbortSignal) =>
     api.get<AnalysisVersionOutput>(
       `/api/v1/cases/${caseId}/analyses/${analysisId}/versions/${versionId}`, signal),
+  coverage: (caseId: string, analysisId: string, versionId: string, signal?: AbortSignal) =>
+    api.get<CoverageLedgerOut>(
+      `/api/v1/cases/${caseId}/analyses/${analysisId}/versions/${versionId}/coverage`, signal),
+};
+
+export const reviewWorkbenchApi = {
+  links: (caseId: string, analysisId?: string, signal?: AbortSignal) =>
+    api.get<ReviewWorkbenchOutput>(
+      `/api/v1/cases/${caseId}/review-links${query({ analysis_id: analysisId })}`, signal),
+  scan: (caseId: string, body: { analysis_id?: string | null; document_text?: string | null }) =>
+    api.post<ReviewWorkbenchOutput>(`/api/v1/cases/${caseId}/review-links/scan`,
+      { case_id: caseId, ...body }),
+  create: (caseId: string, body: Omit<Schemas['CreateReviewLinkInput'], 'case_id' | 'bbox' | 'analysis_id' | 'source_ref' | 'target_material_id' | 'page_no' | 'note'> & {
+    analysis_id?: string | null;
+    source_ref?: string | null;
+    target_material_id?: string | null;
+    page_no?: number | null;
+    bbox?: AnnotationBBox | null;
+    note?: string | null;
+  }) =>
+    api.post<ReviewWorkbenchOutput>(`/api/v1/cases/${caseId}/review-links`,
+      { case_id: caseId, ...body }),
+  update: (
+    caseId: string,
+    linkId: string,
+    body: {
+      expected_revision: number;
+      status?: 'confirmed' | 'pending' | 'rejected';
+      source_ref?: string | null;
+      target_material_id?: string | null;
+      page_no?: number | null;
+      bbox?: AnnotationBBox | null;
+      note?: string | null;
+    },
+  ) =>
+    api.patch<ReviewWorkbenchOutput>(`/api/v1/cases/${caseId}/review-links/${linkId}`,
+      { case_id: caseId, link_id: linkId, ...body }),
+  remove: (caseId: string, linkId: string, expectedRevision: number) =>
+    api.post<ReviewWorkbenchOutput>(`/api/v1/cases/${caseId}/review-links/${linkId}/remove`,
+      { case_id: caseId, link_id: linkId, expected_revision: expectedRevision }),
 };
 
 /** Code-point offsets from the API, converted for JavaScript's UTF-16 strings. */
@@ -358,7 +417,9 @@ export const annotationsApi = {
     api.get<Page<Annotation>>(`/api/v1/cases/${caseId}/annotations${query({
       query: term, file_version_id: fileVersionId, offset, limit,
     })}`, signal),
-  create: (caseId: string, body: Omit<Schemas['CreateAnnotationInput'], 'case_id'>) =>
+  create: (caseId: string, body: Omit<Schemas['CreateAnnotationInput'], 'case_id' | 'bbox'> & {
+    bbox?: AnnotationBBox | null;
+  }) =>
     api.post<Annotation>(`/api/v1/cases/${caseId}/annotations`, { case_id: caseId, ...body }),
   review: (item: Annotation, text: string) =>
     api.post<Annotation>(`/api/v1/cases/${item.case_id}/annotations/${item.annotation_id}/review`,

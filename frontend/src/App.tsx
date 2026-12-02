@@ -16,6 +16,7 @@ const CaseReviewInboxPage = lazy(() => import('./pages/CaseReviewInboxPage'));
 const CaseGraphPage = lazy(() => import('./graph/CaseGraphPage'));
 const CaseEvidencePage = lazy(() => import('./graph/CaseEvidencePage'));
 const CaseClaimsPage = lazy(() => import('./claims/CaseClaimsPage'));
+const CaseReviewWorkbenchPage = lazy(() => import('./pages/CaseReviewWorkbenchPage'));
 
 const LOADING = <p style={{ padding: 24 }}>加载中…</p>;
 
@@ -46,6 +47,11 @@ export function App() {
         <Route path="/cases/:caseId/claims" element={
           <ModuleGuard module="claims">
             <Suspense fallback={LOADING}><CaseClaimsPage /></Suspense>
+          </ModuleGuard>
+        } />
+        <Route path="/cases/:caseId/review-workbench" element={
+          <ModuleGuard module="notes">
+            <Suspense fallback={LOADING}><CaseReviewWorkbenchPage /></Suspense>
           </ModuleGuard>
         } />
         <Route path="/prototype/progress" element={

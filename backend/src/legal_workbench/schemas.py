@@ -620,11 +620,25 @@ class ListAnnotationsInput(CaseInput, Pagination):
     file_version_id: UUID | None = None
 
 
+class AnnotationBBox(Contract):
+    x: float = Field(ge=0.0, le=1.0)
+    y: float = Field(ge=0.0, le=1.0)
+    w: float = Field(gt=0.0, le=1.0)
+    h: float = Field(gt=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def _within_unit_square(self) -> "AnnotationBBox":
+        if self.x + self.w > 1.0001 or self.y + self.h > 1.0001:
+            raise ValueError("bbox 超出归一化 [0, 1] 边界")
+        return self
+
+
 class CreateAnnotationInput(CaseInput):
     file_version_id: UUID
     page: int | None = Field(default=None, ge=1, le=2147483647)
     kind: Literal["transcription", "interpretation"]
     body: str = Field(min_length=1, max_length=20000)
+    bbox: AnnotationBBox | None = None
 
 
 class ReviewAnnotationInput(CaseInput):
@@ -2467,4 +2481,113 @@ class SaveClaimScenarioInput(CaseInput):
 
 class RemoveClaimScenarioInput(CaseInput):
     scenario_id: UUID
+    expected_revision: int = Field(ge=0)
+
+
+# --- 框选摘录、阅卷覆盖度底稿与左右分屏核对台（0012） ------------------------
+
+CoverageReadScope = Literal["full", "partial", "unread", "parse_error"]
+ReviewAnchorKind = Literal["number", "date", "entity", "identifier", "legal_relation"]
+ReviewLinkOrigin = Literal["program", "agent", "human"]
+
+
+class BoxedExcerptQuery(CaseInput):
+    file_version_id: UUID
+    page: int | None = Field(default=None, ge=1)
+    x: float = Field(ge=0.0, le=1.0)
+    y: float = Field(ge=0.0, le=1.0)
+    w: float = Field(gt=0.0, le=1.0)
+    h: float = Field(gt=0.0, le=1.0)
+
+
+class CoverageItemOut(Contract):
+    id: UUID
+    material_id: UUID
+    material_title: str
+    file_version_id: UUID | None
+    read_scope: CoverageReadScope
+    pages_read: list[int]
+    total_pages: int | None
+
+
+class CoverageLedgerOut(Contract):
+    ledger_id: UUID | None
+    case_id: UUID
+    analysis_version_id: UUID
+    actor: Literal["human", "agent"] | None
+    created_at: UtcDatetime | None
+    full_count: int = Field(ge=0)
+    partial_count: int = Field(ge=0)
+    unread_count: int = Field(ge=0)
+    parse_error_count: int = Field(ge=0)
+    items: list[CoverageItemOut]
+
+
+class GetCoverageLedgerInput(CaseInput):
+    analysis_id: UUID
+    version_id: UUID
+
+
+class DocReviewLinkOut(Contract):
+    id: UUID
+    case_id: UUID
+    analysis_id: UUID | None
+    anchor_text: str
+    anchor_kind: ReviewAnchorKind
+    char_start: int = Field(ge=0)
+    char_end: int = Field(gt=0)
+    source_ref: str | None
+    target_material_id: UUID | None
+    target_file_version_id: UUID | None = None
+    target_material_title: str | None = None
+    page_no: int | None
+    bbox: AnnotationBBox | None
+    origin: ReviewLinkOrigin
+    status: EvidenceReviewState
+    note: str | None
+    revision: int = Field(ge=0)
+
+
+class ListReviewLinksQuery(CaseInput):
+    analysis_id: UUID | None = None
+
+
+class ReviewWorkbenchOutput(Contract):
+    links: list[DocReviewLinkOut]
+    pending_count: int = Field(ge=0)
+    confirmed_count: int = Field(ge=0)
+    rejected_count: int = Field(ge=0)
+
+
+class ScanReviewDocumentInput(CaseInput):
+    analysis_id: UUID | None = None
+    document_text: str | None = Field(default=None, max_length=200000)
+
+
+class CreateReviewLinkInput(CaseInput):
+    analysis_id: UUID | None = None
+    anchor_text: str = Field(min_length=1, max_length=500)
+    anchor_kind: ReviewAnchorKind
+    char_start: int = Field(ge=0)
+    char_end: int = Field(gt=0)
+    source_ref: str | None = Field(default=None, max_length=200)
+    target_material_id: UUID | None = None
+    page_no: int | None = Field(default=None, ge=1)
+    bbox: AnnotationBBox | None = None
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class UpdateReviewLinkInput(CaseInput):
+    link_id: UUID
+    expected_revision: int = Field(ge=0)
+    status: EvidenceReviewState | None = None
+    source_ref: str | None = Field(default=None, max_length=200)
+    target_material_id: UUID | None = None
+    page_no: int | None = Field(default=None, ge=1)
+    bbox: AnnotationBBox | None = None
+    note: str | None = Field(default=None, max_length=2000)
+
+
+class RemoveReviewLinkInput(CaseInput):
+    link_id: UUID
     expected_revision: int = Field(ge=0)

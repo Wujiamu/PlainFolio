@@ -4,11 +4,14 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
-from .. import analysis
+from .. import analysis, coverage_ledger, review_workbench
 from ..errors import ErrorCode, WorkbenchError
-from ..schemas import (GetAnalysisOutput, GetAnalysisVersionOutput, ListAnalysesOutput,
-                       ListAnalysisVersionsOutput, ReviewAnalysisInput, ReviewAnalysisOutput,
-                       SaveAnalysisInput, SaveAnalysisOutput)
+from ..schemas import (CoverageLedgerOut, CreateReviewLinkInput, GetAnalysisOutput,
+                       GetAnalysisVersionOutput, ListAnalysesOutput,
+                       ListAnalysisVersionsOutput, RemoveReviewLinkInput,
+                       ReviewAnalysisInput, ReviewAnalysisOutput, ReviewWorkbenchOutput,
+                       SaveAnalysisInput, SaveAnalysisOutput, ScanReviewDocumentInput,
+                       UpdateReviewLinkInput)
 from ..storage import Storage
 from .deps import Guarded, get_db, get_storage, require_module
 from .ids import uuid_of
@@ -86,3 +89,79 @@ def review_analysis(case_id: str, analysis_id: str, version_id: str,
         version_id=payload.version_id, expected_revision=payload.expected_revision,
         review_status=payload.review_status,
     )
+
+
+@router.get(
+    "/analyses/{analysis_id}/versions/{version_id}/coverage",
+    response_model=CoverageLedgerOut,
+)
+def get_analysis_coverage(
+    case_id: str,
+    analysis_id: str,
+    version_id: str,
+    session: Session = Depends(get_db),
+) -> CoverageLedgerOut:
+    """律师端阅卷覆盖度底稿（仅在人工 HTTP 入口展示，Agent/MCP 绝不可见）。"""
+    return coverage_ledger.get_ledger_for_version(
+        session,
+        case_id=uuid_of(case_id, "case_id"),
+        analysis_id=uuid_of(analysis_id, "analysis_id"),
+        version_id=uuid_of(version_id, "version_id"),
+    )
+
+
+@router.get("/review-links", response_model=ReviewWorkbenchOutput)
+def list_review_links(
+    case_id: str,
+    analysis_id: str | None = Query(None),
+    session: Session = Depends(get_db),
+) -> ReviewWorkbenchOutput:
+    return review_workbench.list_links(
+        session,
+        uuid_of(case_id, "case_id"),
+        analysis_id=uuid_of(analysis_id, "analysis_id") if analysis_id else None,
+    )
+
+
+@router.post("/review-links/scan", response_model=ReviewWorkbenchOutput)
+def scan_review_document(
+    case_id: str,
+    payload: ScanReviewDocumentInput,
+    session: Session = Depends(get_db),
+) -> ReviewWorkbenchOutput:
+    _match(case_id, payload.case_id, "case_id")
+    return review_workbench.scan_document(session, payload)
+
+
+@router.post("/review-links", response_model=ReviewWorkbenchOutput)
+def create_review_link(
+    case_id: str,
+    payload: CreateReviewLinkInput,
+    session: Session = Depends(get_db),
+) -> ReviewWorkbenchOutput:
+    _match(case_id, payload.case_id, "case_id")
+    return review_workbench.create_link(session, payload, origin="human")
+
+
+@router.patch("/review-links/{link_id}", response_model=ReviewWorkbenchOutput)
+def update_review_link(
+    case_id: str,
+    link_id: str,
+    payload: UpdateReviewLinkInput,
+    session: Session = Depends(get_db),
+) -> ReviewWorkbenchOutput:
+    _match(case_id, payload.case_id, "case_id")
+    _match(link_id, payload.link_id, "link_id")
+    return review_workbench.update_link(session, payload)
+
+
+@router.post("/review-links/{link_id}/remove", response_model=ReviewWorkbenchOutput)
+def remove_review_link(
+    case_id: str,
+    link_id: str,
+    payload: RemoveReviewLinkInput,
+    session: Session = Depends(get_db),
+) -> ReviewWorkbenchOutput:
+    _match(case_id, payload.case_id, "case_id")
+    _match(link_id, payload.link_id, "link_id")
+    return review_workbench.remove_link(session, payload)

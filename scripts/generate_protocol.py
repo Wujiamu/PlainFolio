@@ -57,6 +57,7 @@ OPERATIONS = [
     ('retry_job', 'post', '/api/v1/cases/{case_id}/jobs/{job_id}/retry', 'RetryJobInput', 'RetryJobOutput'),
     ('preview_file_version', 'get', '/api/v1/cases/{case_id}/file-versions/{file_version_id}/preview', 'FilePreviewInput', 'FileContentOutput'),
     ('preview_pdf_page', 'get', '/api/v1/cases/{case_id}/file-versions/{file_version_id}/page-preview', 'PdfPageInput', 'FileContentOutput'),
+    ('export_boxed_excerpt', 'get', '/api/v1/cases/{case_id}/file-versions/{file_version_id}/boxed-excerpt', 'BoxedExcerptQuery', 'FileContentOutput'),
     ('download_file_version', 'get', '/api/v1/cases/{case_id}/file-versions/{file_version_id}/download', 'FileVersionAccessInput', 'FileContentOutput'),
     ('get_extracted_text', 'get', '/api/v1/cases/{case_id}/file-versions/{file_version_id}/text', 'FileVersionAccessInput', 'ExtractedTextOutput'),
     ('list_analyses', 'get', '/api/v1/cases/{case_id}/analyses', 'ListAnalysesInput', 'ListAnalysesOutput'),
@@ -206,6 +207,13 @@ OPERATIONS = [
     ('update_dispute_node', 'patch', '/api/v1/cases/{case_id}/disputes/nodes/{node_id}', 'UpdateDisputeNodeInput', 'DisputeTreeOutput'),
     ('remove_dispute_node', 'post', '/api/v1/cases/{case_id}/disputes/nodes/{node_id}/remove', 'RemoveDisputeNodeInput', 'DisputeTreeOutput'),
     ('review_dispute_node', 'post', '/api/v1/cases/{case_id}/disputes/nodes/{node_id}/review', 'ReviewDisputeNodeInput', 'DisputeTreeOutput'),
+    # 阅卷覆盖度底稿与左右分屏核对台（Wave 3C: TP-3.11 / TP-3.12B）。
+    ('get_analysis_coverage', 'get', '/api/v1/cases/{case_id}/analyses/{analysis_id}/versions/{version_id}/coverage', 'GetCoverageLedgerInput', 'CoverageLedgerOut'),
+    ('list_review_links', 'get', '/api/v1/cases/{case_id}/review-links', 'ListReviewLinksQuery', 'ReviewWorkbenchOutput'),
+    ('scan_review_document', 'post', '/api/v1/cases/{case_id}/review-links/scan', 'ScanReviewDocumentInput', 'ReviewWorkbenchOutput'),
+    ('create_review_link', 'post', '/api/v1/cases/{case_id}/review-links', 'CreateReviewLinkInput', 'ReviewWorkbenchOutput'),
+    ('update_review_link', 'patch', '/api/v1/cases/{case_id}/review-links/{link_id}', 'UpdateReviewLinkInput', 'ReviewWorkbenchOutput'),
+    ('remove_review_link', 'post', '/api/v1/cases/{case_id}/review-links/{link_id}/remove', 'RemoveReviewLinkInput', 'ReviewWorkbenchOutput'),
 ]
 def contract(name):
     for module in (schemas, chart_export, graph_assist, table_graph_import):
@@ -223,9 +231,9 @@ MULTIPART = {
     'preview_evidence_catalog_import': 'file',
     'graph_import_table_preview_upload': 'file',
 }
-BINARY_RESPONSE = {'preview_file_version', 'preview_pdf_page', 'download_file_version',
-                   'export_evidence_catalog', 'export_evidence_bundle', 'export_case_time',
-                   'export_evidence_matrix'}
+BINARY_RESPONSE = {'preview_file_version', 'preview_pdf_page', 'export_boxed_excerpt',
+                   'download_file_version', 'export_evidence_catalog',
+                   'export_evidence_bundle', 'export_case_time', 'export_evidence_matrix'}
 _, schema = models_json_schema([(model, 'serialization') for model in models] + [(model, 'validation') for model in models], ref_template='#/components/schemas/{model}')
 components = schema['$defs']
 doc = {'openapi': '3.1.0', 'info': {'title': 'Legal Workbench API contract', 'version': '0.1.0'}, 'paths': {}, 'components': {'schemas': components}}
@@ -265,9 +273,9 @@ for operation, method, path, input_name, output_name in OPERATIONS:
                 'sheet_name': {'type': ['string', 'null']},
                 'header_row': {'type': 'integer', 'minimum': 1, 'maximum': 100},
             }}}}}
-    if operation in ('preview_file_version', 'preview_pdf_page', 'download_file_version'):
+    if operation in ('preview_file_version', 'preview_pdf_page', 'export_boxed_excerpt', 'download_file_version'):
         media_types = ('application/pdf', 'image/png', 'image/jpeg', 'image/gif', 'image/webp', 'text/plain') if operation == 'preview_file_version' else ('application/octet-stream',)
-        if operation == 'preview_pdf_page':
+        if operation in ('preview_pdf_page', 'export_boxed_excerpt'):
             media_types = ('image/png',)
         item['responses']['200']['content'] = {media: {'schema': {'type': 'string', 'format': 'binary'}} for media in media_types}
     if operation == 'export_chart_citations':

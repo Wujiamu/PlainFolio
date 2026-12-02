@@ -383,6 +383,7 @@ describe('SendToGraphDialog', () => {
         author: 'human',
         body: '备注内容',
         reviewed_text: null,
+        bbox: null,
         revision: 0,
         created_at: '2026-11-22T00:00:00Z',
       }],

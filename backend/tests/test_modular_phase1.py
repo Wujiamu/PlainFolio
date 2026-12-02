@@ -193,13 +193,13 @@ def test_the_dependency_factory_itself_enforces_the_union(monkeypatch):
 
 def test_tool_modules_covers_every_registered_tool_exactly_once():
     tools = mcp_server.server._tool_manager.list_tools()
-    assert len(tools) == 70, f"预期 70 个工具，实际 {len(tools)}"
+    assert len(tools) == 72, f"预期 72 个工具，实际 {len(tools)}"
     python_names = {tool.fn.__name__ for tool in tools}
     assert set(mcp_server.TOOL_MODULES) == python_names
     # 唯一的注册名差异是审计包（对外用连字符），映射仍以函数名登记。
     assert {tool.name for tool in tools} - python_names == {"export-chart-audit-bundle"}
 
-    expected_sizes = {"core": 15, "notes": 5, "progress": 17, "graph": 13,
+    expected_sizes = {"core": 15, "notes": 7, "progress": 17, "graph": 13,
                       "evidence": 9, "claims": 10}
     counts = {name: 0 for name in expected_sizes}
     for modules in mcp_server.TOOL_MODULES.values():
@@ -209,7 +209,7 @@ def test_tool_modules_covers_every_registered_tool_exactly_once():
             counts[modules[0]] += 1
     assert counts == expected_sizes
     assert mcp_server.TOOL_MODULES["export_chart_audit_bundle"] == ("graph", "claims")
-    assert sum(expected_sizes.values()) + 1 == 70
+    assert sum(expected_sizes.values()) + 1 == 72
 
 
 def _tool_names(target) -> set[str]:
