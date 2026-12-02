@@ -1,6 +1,6 @@
 # `v0.1.1` 多 Agent 任务包总控手册
 
-> 所属变更单：[20261202-v0.1.1-全量演进与任务包](../../changes/20261202-v0.1.1-全量演进与任务包.md) · 当前基线：`v0.1.0` + `0009_case_metadata` · 目标基线：`v0.1.1` + `0012_bbox_review_workbench`。
+> 所属变更单：[20261202-v0.1.1-全量演进与任务包](../../archive/changes/20261202-v0.1.1-全量演进与任务包.md) · 起点基线：`v0.1.0` + `0009_case_metadata` · 已合入基线：`v0.1.1` + `0012_bbox_review_workbench`（源码全量封板）。
 
 本手册供 **Orchestrator（总控）**、**Executor / `self` 子代理** 与 **本机 Hermes（`legal_deepseek`）** 协同使用。目标是在最大化并行效率的同时，用硬边界把模型能力差异带来的破坏面压缩到零。
 
@@ -117,8 +117,8 @@
 |---|---|---|---|---|
 | `TP-4.1` | 模块开关、全 MCP `_case_guard` 审计、CLI 与 OpenAPI/TS 对齐 | Executor | Wave 3 全部 | 已合入（Executor） |
 | `TP-4.2` | 全仓版本清单同步升至 `0.1.1` 与卫生门禁校验 | Hermes | `TP-4.1` | 已合入（Hermes+Executor） |
-| `TP-4.3` | 全量回归、`0009→0012` 升降级备份演练、Chromium 实机与独立双审 | Executor + Subagents | `TP-4.2` | 待派发 |
-| `TP-4.4` | 按封板核对单刷新 L0/L1/`CHANGELOG.md` 并归档变更单 | Executor | `TP-4.3` | 待派发 |
+| `TP-4.3` | 全量回归、`0009→0012` 升降级备份演练、Chromium 实机与独立双审 | Executor + Subagents | `TP-4.2` | 已合入（Executor+Subagents） |
+| `TP-4.4` | 按封板核对单刷新 L0/L1/`CHANGELOG.md` 并归档变更单 | Executor | `TP-4.3` | 已合入（Executor） |
 
 ---
 

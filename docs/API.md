@@ -1,6 +1,6 @@
 # 接口契约
 
-适用基线：`v0.1.0` + `0009_case_metadata`（已实现并运行于本机 HTTP/CLI/MCP 入口）。Pydantic 定义为唯一类型来源：在项目根目录执行 `backend/.venv/bin/python scripts/generate_protocol.py`，再执行 `frontend/node_modules/.bin/openapi-typescript docs/openapi.json -o frontend/src/api/types.ts`。修改模型后两者均须重新生成，勿手工修改生成物。OpenAPI 包含路径、参数、输入输出与统一错误。
+源码适用基线：`v0.1.1` + `0012_bbox_review_workbench`（本机正式库仍为 `0009_case_metadata`，待备份升级；完整路径与输入输出模型见 [openapi.json](openapi.json)）。Pydantic 定义为唯一类型来源：在项目根目录执行 `backend/.venv/bin/python scripts/generate_protocol.py`，再执行 `frontend/node_modules/.bin/openapi-typescript docs/openapi.json -o frontend/src/api/types.ts`。修改模型后两者均须重新生成，勿手工修改生成物。OpenAPI 包含路径、参数、输入输出与统一错误。
 
 前端消费方式的约束：`frontend/src/api/endpoints.ts` 只能写 `type X = Schemas['X']` 别名或直接引用 `Schemas['…']`，不得手写字段清单，也不得用匿名对象类型描述响应。手写一套类型等于允许后端加字段而前端静默漏读。
 
@@ -135,3 +135,12 @@ Dashboard 按最近一项未完成期限的到期日排序，无未完成期限�
 | graph_import_table_commit | POST `/cases/{case_id}/graphs/import-table/commit`（幂等写入主体/关系与原表格出处，同对跨币种冲突记入 `currency_conflict_same_pair`） |
 
 说明：以上只读分析接口严格校验 `case_id` 归属并在跨案引用时返回 `case_mismatch`/404；`court` 模式存在未豁免 `blocker` 时预检与附表导出予以阻断；外部公式注入风险单元在 CSV 导出时强制转义。
+
+## `v0.1.1` 横向视图与业务台增量路由（`0010`–`0012`）
+
+完整请求体、查询参数与响应 Schema 见 [openapi.json](openapi.json)：
+- **统一待复核收件箱与文书 Diff（零迁移）**：`GET /cases/{case_id}/review-inbox`、`GET /cases/{case_id}/materials/diff`
+- **资金流向、结构洞体检、模板套用与负荷月历（零迁移）**：`GET /cases/{case_id}/graphs/fund-flows`、`GET /cases/{case_id}/graphs/assist/material-impact`、`GET /cases/{case_id}/graphs/assist/topology-audit`、`GET /graph/templates`、`POST /cases/{case_id}/graphs/{graph_id}/apply-template`、`GET /dashboard/workload`
+- **阶段核查清单、到期预警与费率/CSV 导出（`0010`）**：`GET /dashboard/alerts`、`GET /cases/{case_id}/alerts`、`GET /cases/{case_id}/checklists`、`POST /cases/{case_id}/checklists/init`、`PATCH /cases/{case_id}/checklists/{checklist_id}/items/{item_id}`、`POST .../remove`、`GET/POST /time/rates`、`GET /cases/{case_id}/time/export`
+- **四轨事实时间线、覆盖矩阵、争点树与敞口情景（`0011`）**：`GET/POST /cases/{case_id}/fact-events`（及 `PATCH`/remove）、`GET /cases/{case_id}/evidence-matrix`（及 `/export`、`/propositions`、`/cells`、`/cells/{cell_id}/remove`）、`GET /cases/{case_id}/disputes`（及 `/nodes` CRUD 与人工 `/review`）、`GET /cases/{case_id}/claims/exposure`、`POST /cases/{case_id}/claims/scenarios`
+- **红框摘录、单向覆盖度底稿与分屏核对台（`0012`）**：`GET /cases/{case_id}/file-versions/{file_version_id}/boxed-excerpt`（`boxed` PNG 导出）、`GET /cases/{case_id}/analyses/{analysis_id}/versions/{version_id}/coverage`（**仅 HTTP 人工端可读**）、`GET/POST /cases/{case_id}/review-links`（及 `/scan`、`PATCH /{link_id}`、`POST /{link_id}/remove`）

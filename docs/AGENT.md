@@ -65,7 +65,7 @@ stdio 传输；stdout 仅协议数据，日志走 stderr。客户端配置示例
 
 暴露的工具：`create_case`、`list_cases`、`import_materials`、`list_materials`、`update_classification`、`create_working_copy`、`register_file_version`、`search_case`、`read_source`、`get_job_status`、`get_index_status`、`save_analysis`、`review_analysis`、`get_analysis_version`。
 
-所有带 `case_id` 的工具（当前 52 个）在进入任何数据库读取或业务服务调用**之前**先过访问门禁，详见下节「Agent 访问门禁」。`create_case` 默认被拒。新增工具若带 `case_id` 却漏了门禁，MCP 服务在导入阶段就启动失败（`mcp_server._enforce_case_fence`）。
+所有带 `case_id` 的工具（当前 **67 个**）在进入任何数据库读取或业务服务调用**之前**先过访问门禁，详见下节「Agent 访问门禁」。`create_case` 默认被拒。新增工具若带 `case_id` 却漏了门禁，MCP 服务在导入阶段就启动失败（`mcp_server._enforce_case_fence`）。遵循 P3 单向隔离原则，`read_source` 与 `save_analysis` 在后台自动写入单次分析版本绑定的阅卷覆盖度底稿，**MCP 不暴露任何查询或读取覆盖度底稿的工具**。
 
 进度工具（P3）：`get_progress`、`get_progress_rules`、`progress_add_node`、`progress_update_node`、`progress_set_active_stage`、`progress_move_node`、`progress_insert_fragment`、`progress_remove_node`、`progress_add_relation`、`progress_link_material`。**不提供确认与撤回**——Agent 的进度修改默认待确认，由承办人在网页确认或撤回。`progress_add_node` 必须带 `request_key`（幂等）。CLI 对应子命令：`progress`、`progress-rules`、`progress-add-node`、`progress-set-active-stage`、`progress-insert-fragment`。
 
@@ -73,7 +73,7 @@ stdio 传输；stdout 仅协议数据，日志走 stderr。客户端配置示例
 
 ## 按需裁剪工具集（模块开关）
 
-平台当前注册 **57 个**工具，分属 7 个模块：`core`（12，材料/检索/出处/访问自检）、`notes`（5，标注与分析）、`progress`（14）、`graph`（13）、`evidence`（6）、`claims`（6），以及归属 `graph`+`claims` 任一即可的 `export-chart-audit-bundle`（1）。
+平台当前注册 **72 个**工具，分属 7 个模块：`core`（15，材料/检索/出处/事实时间线等核心能力）、`notes`（7，标注与分析及核对台 `list_review_links` / `add_review_link`）、`progress`（17，含阶段核查清单）、`graph`（13）、`evidence`（9，含覆盖矩阵）、`claims`（10，含争点攻防树与风险敞口），以及归属 `graph`+`claims` 任一即可的 `export_chart_audit_bundle`（1）。
 
 只给 Agent 它用得上的那部分，有两种等价方式：
 

@@ -1,6 +1,6 @@
 # 架构
 
-当前正式运行基线为 `v0.1.0` + `0009_case_metadata`（2026-11-24：素章 · PlainFolio 品牌重塑与五套实时主题切换，零新增迁移）。应用与验收状态见 [后续步骤总台](NEXT_STEPS.md)。
+源码最新基线为 `v0.1.1` + `0012_bbox_review_workbench`（本机正式库仍为 `v0.1.0` + `0009_case_metadata`，升级需先备份再迁移；Wave 1–4 演进记录见 [20261202 变更单](archive/changes/20261202-v0.1.1-全量演进与任务包.md)）。应用与验收状态见 [后续步骤总台](NEXT_STEPS.md)。
 
 本地、单用户、离线的案件材料工作台。一个 PostgreSQL 18 实例、一个 Python 服务进程、一个单 worker、一个静态前端；没有容器、云服务、遥测或外部 SaaS。
 
@@ -37,7 +37,10 @@
 | `graph_rules.py` | 主体和关系类型、关系可信状态、快照阶段、同意渠道以及 Agent 命令范围 |
 | `evidence_catalog.py` | 证据目录分组、条目与材料页码绑定，合规导入、复核、现行编号解析 |
 | `dossier_export.py` | 自动装卷的工作台适配层：共享锁内取案件/证据目录/存储快照并 `rollback` 释放锁，再以 `Storage.verify` + `managed_path` 作为 `path_resolver` 调用零数据库独立包 `plainfolio_dossier.build_dossier`，产出双场景证据卷宗 ZIP（`00_证据合订卷宗.pdf`、`01_证据目录.docx/.csv`、`02_分项证据材料/*`）；排版内核在 `packages/plainfolio-dossier` |
-| `claims.py` | 诉请金额分组、项目及同案出处，按币种汇总整数分和抵扣，记录可复核变更 |
+| `claims.py` | 诉请金额分组、项目及同案出处，按币种汇总整数分和抵扣，记录可复核变更；风险敞口情景区间计算（`claim_scenarios.py`） |
+| `checklists.py` / `facts_timeline.py` / `evidence_matrix.py` / `dispute_tree.py` | 阶段到期前 7/3/0 天文件核查清单；合同/资金/沟通/程序四轨事实时间线；证据—待证事实二维覆盖矩阵与缺口预警；争点—要件攻防树 |
+| `coverage_ledger.py` / `review_workbench.py` / `review_anchors.py` | P1/P3 **单向隔离阅卷覆盖度底稿**（记录 MCP 只读轨迹并按 `analysis_version_id` 固化，绝不回写 `materials`/`file_versions`，MCP 零读取暴露）；左右分屏文件核对工作台与确定性金额/日期/主体/编号锚点匹配 |
+| `version_diff.py` / `fund_flow.py` / `workload.py` / `graph_topology.py` / `graph_templates.py` / `review_inbox.py` | 多版本文书 Diff、资金流向净流向/环路专项视图、工时期限月历负荷投影、图论结构洞体检、案由空白骨架与统一 Agent 待复核收件箱 |
 | `chart_export.py` | 跨图表“一源三态”（`working`/`client`/`court`）引用索引附表生成、硬门禁预检 `preflight_chart_export` 与只读复核审计包 `build_chart_audit_bundle` |
 | `graph_assist.py` | 只读关系图程序化助手：双主体全案共现、片段主体/精确值匹配、材料覆盖健康矩阵、孤儿机构差集、强指纹碰撞、候选主体消歧提取（强指纹与机构提取纯函数复用 `plainfolio_parse.identifiers`） |
 | `table_graph_import.py` | 通用 XLSX/CSV 列映射预览、上传解析、编译与幂等入图提案（`Decimal` 转整数分、`skipped_rows` 异常报告；表格读取与取值解析复用 `plainfolio_parse.tables`） |
@@ -58,7 +61,7 @@
 | `coverage.py` | 覆盖统计：把"从未解析"与"解析失败/不支持"分开报告 |
 | `api/` | 路由、请求守卫（本机 Host 与同源 Origin）、文件响应头 |
 | `agent_access.py` | Agent 访问策略：`deny_all` / `allowlist` / `allow_all` 三态、单案白名单读写（`var/runtime/agent-access.json`，原子写入 + `0600`，无凭据）、`require_case_allowed` / `require_create_case_allowed` 硬门禁；文件损坏一律降级 `deny_all`，文件策略优先于环境变量 |
-| `cli.py` / `mcp_server.py` | 外部 Agent 入口。`mcp_server` 的全部 52 个带 `case_id` 工具都套 `_case_guard`（先校验 UUID 与授权，再开会话），导入期 `_enforce_case_fence()` 缺一个即启动失败；**不暴露任何授权/解锁工具**，只有只读自检 `get_access_policy` |
+| `cli.py` / `mcp_server.py` | 外部 Agent 入口。`mcp_server` 全部 **67 个**带 `case_id` 工具都套 `@_case_guard`（共注册 **72 个**工具，导入期 `_enforce_case_fence()` 缺一个即启动失败）；**不暴露任何授权/解锁工具**，也不暴露任何阅卷覆盖度查询工具（仅只读自检 `get_access_policy`） |
 | `consistency.py` / `backup.py` | 只读一致性检查、备份/校验/恢复 |
 | `frontend/src/api/types.ts` | 由 `docs/openapi.json` 生成，是前端类型的唯一来源；`endpoints.ts` 只做别名，不再手写字段 |
 

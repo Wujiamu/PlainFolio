@@ -1,11 +1,26 @@
 # 变更记录
 
+## 2026-12-03 · `v0.1.1` 全量演进交付与隔离实测验收（`v0.1.1` + `0012_bbox_review_workbench` · 三段迁移）
+
+- **状态区分**：
+  - **源码与隔离实测状态**：**已完成并封板**（全仓版本号升至 `0.1.1`，Wave 1–4 全部 47 个任务包已合入本地 `main`，详见已归档变更单 [20261202-v0.1.1-全量演进与任务包](docs/archive/changes/20261202-v0.1.1-全量演进与任务包.md)）。
+  - **本机正式运行库应用状态**：**保持 `v0.1.0` + `0009_case_metadata` 未动**（本轮全部测试、升降级演练与浏览器实机均使用独立临时库与临时目录）。待承办人择机升级正式环境时，依次执行 `scripts/lwb backup`（留足恢复基线）→ `scripts/lwb migrate`（执行 `0009 -> 0010 -> 0011 -> 0012`）→ 重建或重启服务即可。
+- **Wave 1 · 技术债清零与前端稳固**：修复工时拆分时钟依赖、迁移演练库随机化隔离、N7 批量确认逐条审计核实、N8 软删幂等冲突语义、悬空进度节点回归、R5-1 同节点双 diff 二次撤回、`GraphView` 右键菜单缺口（R3-4）、前端 `/analyses` 404 防护与 `CaseProgressPage` 页面级测试，新增定时备份脚本生成器 [generate_backup_schedule.py](scripts/generate_backup_schedule.py)。
+- **Wave 2 · 零迁移高价值能力与横向视图**：上线统一 Agent 待复核收件箱（`/cases/:caseId/inbox`）、多版本文书红绿对照 Diff（`/materials/diff`）、资金流向专项视图（D1/D2/D3 导出）、只读工时分布与期限月历、按材料反查受影响关系边、图论结构洞体检、主/别名事实表格双向编辑、高频案由空白骨架模板、GIS 风格同坐标多图层叠放、可替换工时 CSV 导出格式化层，及 Skill《阅卷取舍说明》与二次盲审规程。
+- **Wave 3A（`0010_schedule_checklists_rates`）**：补齐 `case.schedule` 审计与期限自动联动进度节点；新增 `stage_checklists` / `stage_checklist_items` 与到期前 7/3/0 天预警；新增 `rate_categories` 费率类别管理、首次导出弹窗配置与分币种费率 CSV 导出。
+- **Wave 3B（`0011_facts_matrix_disputes`）**：新增 `case_fact_events`（合同/资金/沟通/程序四轨时间线）、`fact_matrix_propositions` / `fact_matrix_cells`（证据—待证事实二维覆盖矩阵与缺口预警/CSV 导出）、`dispute_nodes`（争点—要件攻防树）及 `claim_scenarios`（保守/基准/乐观多币种净敞口区间）。
+- **Wave 3C（`0012_bbox_review_workbench`）**：扩展 `annotations.bbox`（可空 JSONB，SQL `NULL` 绑定与 `GET /file-versions/{id}/boxed-excerpt` 红框摘录 PNG 导出）；新增 `analysis_coverage_ledgers` / `analysis_coverage_items` 实现 P1/P3 **单向隔离阅卷覆盖度底稿**（仅绑定单次 `analysis_version_id`、绝不写回 `materials`/`file_versions`、MCP 零读取暴露）；新增 `doc_review_links` 支撑**左右分屏文件核对工作台**（`/cases/:caseId/review-workbench`）确定性金额/日期/主体/编号锚点联动原文与合法关系 MCP 锚点登记。
+- **Wave 4 · 全量验证与独立双审闭环**：
+  - 后端＋两独立包回归（PG 18）：**1,176 passed, 1 skipped**（唯一 skip 为真 Windows NTFS Junction 用例）；前端 Vitest **70 文件 445 passed**、`tsc --noEmit` 与 `vite build` 通过；模块与 MCP 反射审计 **107 passed**（72 工具全入 `TOOL_MODULES`，67 个含 `case_id` 工具 100% `@_case_guard`）；
+  - 备份恢复与迁移演练：`scripts/rehearse_backup_restore.py`（`0012_bbox_review_workbench`）通过；独立库 `0009 -> 0012 -> alembic check -> 0009 -> 0012` 通过；
+  - 独立高风险审查签收：修复并发默认费率排他锁（M1）、矩阵删除后 `expected_revision` CAS 409（M2）与覆盖度底稿维护门禁＋异常还原（M3）后正式签收；隔离库 `127.0.0.1:18765` Chromium 实机六页验收 0 控制台/HTTP 报错；详细记录见本地 `docs/reports/20261203-v0.1.1-全量验收与独立审查报告.md`。
+
 ## 2026-12-02 · `v0.1.0` 实机验收收尾与变更单封板（`v0.1.0` + `0009_case_metadata` · 零迁移）
 
 - **Windows 真机验收完成**：承办人于真实 Windows 10/11 宿主机完成全流程验收并打勾（[WINDOWS_CHECKLIST.md](docs/WINDOWS_CHECKLIST.md)），同步确认 Windows `.exe` 安装包与 `scripts\lwb.cmd agent-*` 授权命令可用。
 - **macOS 隔离实机补验闭环**：在临时库 `legal_workbench_v010_accept` 与隔离目录 `/tmp/pf-v010-accept-home` 上完成 Agent 硬围栏全流程实测（`agent-status`/`agent-grant`/`agent-revoke`/`agent-allow-all --confirm`/`agent-lock` 与 57 工具真实 stdio 握手）、实例指针 `register-instance` + `run-mcp.py --print-plan` 解析、3 份插件 Skill 围栏核对、Codex 隔离市场安装启用、本地 Hermes (`legal_deepseek`) 最小连通性确认，以及定向 163 passed 复测（本地留证 `docs/reports/20261202-v0.1.0剩余验收与封板留证.md`）。
 - **变更单封板归档**：将 [20261125-Agent访问硬围栏与授权收紧](docs/archive/changes/20261125-Agent访问硬围栏与授权收紧.md)、[20261124-通用Agent插件包](docs/archive/changes/20261124-通用Agent插件包.md) 与 [20261124-桌面安装包打包工程](docs/archive/changes/20261124-桌面安装包打包工程.md) 迁入 `docs/archive/changes/`（安装包余项：干净 macOS 图形冷启动、正式代码签名与公证已转入 `docs/NEXT_STEPS.md`）。
-- **立项 `v0.1.1`**：落盘总变更单 [20261202-v0.1.1-全量演进与任务包](docs/changes/20261202-v0.1.1-全量演进与任务包.md) 与细粒度多 Agent 协作任务包体系（[任务包总控手册](docs/plans/v0.1.1-task-packs/README.md)），准备分 Wave 推进。
+- **立项 `v0.1.1`**：落盘总变更单 [20261202-v0.1.1-全量演进与任务包](docs/archive/changes/20261202-v0.1.1-全量演进与任务包.md) 与细粒度多 Agent 协作任务包体系（[任务包总控手册](docs/plans/v0.1.1-task-packs/README.md)），准备分 Wave 推进。
 
 ## 2026-11-29 · README 下载引导与示例案卷打包（`v0.1.0` + `0009_case_metadata` · 零迁移）
 
