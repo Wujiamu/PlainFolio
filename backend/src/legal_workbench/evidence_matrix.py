@@ -265,6 +265,8 @@ def upsert_cell(session: Session, payload: UpsertMatrixCellInput) -> EvidenceMat
 
     now = _now()
     if existing is None:
+        if payload.expected_revision is not None:
+            raise WorkbenchError(ErrorCode.CONFLICT, "矩阵单元格已被删除或变更，请刷新后重试")
         row = models.FactMatrixCell(
             id=uuid.uuid4(),
             case_id=payload.case_id,

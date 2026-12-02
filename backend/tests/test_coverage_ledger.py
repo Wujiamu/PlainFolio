@@ -165,3 +165,26 @@ def test_coverage_ledger_records_mcp_reads_and_enforces_p3_isolation(client, db,
 
     # 3. MCP server 绝不暴露任何覆盖度查询工具
     assert not any("coverage" in name for name in tools)
+
+    # 4. 维护门禁阻止写入覆盖度底稿，且不丢失已记录的内存阅读轨迹
+    coverage_ledger.record_read(case_uuid, m2["file_version_id"], page=1)
+    db.execute(
+        models.MaintenanceState.__table__.update().where(models.MaintenanceState.id == 1).values(active=True)
+    )
+    db.commit()
+    try:
+        try:
+            coverage_ledger.record_ledger_for_version(
+                db, case_id=case_uuid, analysis_version_id=uuid.UUID(saved["version_id"])
+            )
+            raise AssertionError("维护状态下不得写入覆盖度底稿")
+        except WorkbenchError as exc:
+            assert exc.code is ErrorCode.MAINTENANCE, exc.code
+    finally:
+        db.rollback()
+        db.execute(
+            models.MaintenanceState.__table__.update().where(models.MaintenanceState.id == 1).values(active=False)
+        )
+        db.commit()
+    preserved = coverage_ledger.consume_reads(case_uuid)
+    assert m2["file_version_id"] in preserved and 1 in preserved[m2["file_version_id"]]

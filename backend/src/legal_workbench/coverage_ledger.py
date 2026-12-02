@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from . import audit, models
+from .db import begin_write
 from .errors import ErrorCode, WorkbenchError
 from .schemas import CoverageItemOut, CoverageLedgerOut
 
@@ -47,6 +48,15 @@ def consume_reads(case_id: uuid.UUID) -> dict[uuid.UUID, set[int]]:
     with _LOCK:
         raw = _READ_LOG.pop(case_id, {})
         return {fv: set(pages) for fv, pages in raw.items()}
+
+
+def _restore_reads(case_id: uuid.UUID, snapshot: Mapping[uuid.UUID, set[int]]) -> None:
+    if not snapshot:
+        return
+    with _LOCK:
+        per_case = _READ_LOG.setdefault(case_id, {})
+        for fv_id, pages in snapshot.items():
+            per_case.setdefault(fv_id, set()).update(pages)
 
 
 def clear_reads(case_id: uuid.UUID | None = None) -> None:
@@ -101,106 +111,112 @@ def record_ledger_for_version(
 
     Strictly one-way isolated: never writes to ``materials`` or ``file_versions``.
     """
+    begin_write(session)
     reads = dict(observed_reads) if observed_reads is not None else consume_reads(case_id)
-    materials = list(
-        session.execute(
-            select(models.Material)
-            .where(models.Material.case_id == case_id)
-            .order_by(models.Material.created_at.asc(), models.Material.id.asc())
-        ).scalars().all()
-    )
-
-    # 最新 file_version（优先 original_file_version_id）
-    all_versions = list(
-        session.execute(
-            select(models.FileVersion)
-            .where(models.FileVersion.case_id == case_id)
-            .order_by(models.FileVersion.created_at.desc())
-        ).scalars().all()
-    )
-    fv_by_id = {fv.id: fv for fv in all_versions}
-    latest_fv_by_mat: dict[uuid.UUID, models.FileVersion] = {}
-    for fv in all_versions:
-        latest_fv_by_mat.setdefault(fv.material_id, fv)
-
-    run_ids = [
-        fv.active_parse_run_id
-        for fv in all_versions
-        if fv.active_parse_run_id is not None
-    ]
-    runs_by_id: dict[uuid.UUID, models.ParseRun] = {}
-    unit_counts: dict[uuid.UUID, int] = {}
-    if run_ids:
-        for run in session.execute(
-            select(models.ParseRun).where(models.ParseRun.id.in_(run_ids))
-        ).scalars().all():
-            runs_by_id[run.id] = run
-        for run_id, cnt in session.execute(
-            select(models.ParseUnit.parse_run_id, func.count(models.ParseUnit.id))
-            .where(models.ParseUnit.parse_run_id.in_(run_ids))
-            .group_by(models.ParseUnit.parse_run_id)
-        ).all():
-            unit_counts[run_id] = int(cnt)
-
-    ledger = models.AnalysisCoverageLedger(
-        id=uuid.uuid4(),
-        case_id=case_id,
-        analysis_version_id=analysis_version_id,
-        actor=actor,
-        created_at=_now(),
-    )
-    session.add(ledger)
-    session.flush()
-
-    created_pairs: list[tuple[models.AnalysisCoverageItem, str]] = []
-    for mat in materials:
-        fv = (
-            fv_by_id.get(mat.original_file_version_id)
-            if mat.original_file_version_id
-            else latest_fv_by_mat.get(mat.id)
+    try:
+        materials = list(
+            session.execute(
+                select(models.Material)
+                .where(models.Material.case_id == case_id)
+                .order_by(models.Material.created_at.asc(), models.Material.id.asc())
+            ).scalars().all()
         )
-        fv_id = fv.id if fv else None
-        run = runs_by_id.get(fv.active_parse_run_id) if fv and fv.active_parse_run_id else None
-        total_pages = unit_counts.get(run.id) if run else None
 
-        read_pages_raw = set(reads.get(fv_id, set())) if fv_id else set()
-        pages_list = sorted(p for p in read_pages_raw if p > 0)
+        # 最新 file_version（优先 original_file_version_id）
+        all_versions = list(
+            session.execute(
+                select(models.FileVersion)
+                .where(models.FileVersion.case_id == case_id)
+                .order_by(models.FileVersion.created_at.desc())
+            ).scalars().all()
+        )
+        fv_by_id = {fv.id: fv for fv in all_versions}
+        latest_fv_by_mat: dict[uuid.UUID, models.FileVersion] = {}
+        for fv in all_versions:
+            latest_fv_by_mat.setdefault(fv.material_id, fv)
 
-        if run is None or run.status in ("failed", "unsupported"):
-            scope = "parse_error"
-        elif read_pages_raw and (
-            FULL_SENTINEL in read_pages_raw
-            or (total_pages is not None and total_pages > 0 and len(pages_list) >= total_pages)
-        ):
-            scope = "full"
-        elif read_pages_raw:
-            scope = "partial"
-        else:
-            scope = "unread"
+        run_ids = [
+            fv.active_parse_run_id
+            for fv in all_versions
+            if fv.active_parse_run_id is not None
+        ]
+        runs_by_id: dict[uuid.UUID, models.ParseRun] = {}
+        unit_counts: dict[uuid.UUID, int] = {}
+        if run_ids:
+            for run in session.execute(
+                select(models.ParseRun).where(models.ParseRun.id.in_(run_ids))
+            ).scalars().all():
+                runs_by_id[run.id] = run
+            for run_id, cnt in session.execute(
+                select(models.ParseUnit.parse_run_id, func.count(models.ParseUnit.id))
+                .where(models.ParseUnit.parse_run_id.in_(run_ids))
+                .group_by(models.ParseUnit.parse_run_id)
+            ).all():
+                unit_counts[run_id] = int(cnt)
 
-        item = models.AnalysisCoverageItem(
+        ledger = models.AnalysisCoverageLedger(
             id=uuid.uuid4(),
             case_id=case_id,
-            ledger_id=ledger.id,
-            material_id=mat.id,
-            file_version_id=fv_id,
-            read_scope=scope,
-            pages_read=pages_list,
-            total_pages=total_pages,
+            analysis_version_id=analysis_version_id,
+            actor=actor,
             created_at=_now(),
         )
-        session.add(item)
-        created_pairs.append((item, mat.display_name))
+        session.add(ledger)
+        session.flush()
 
-    session.flush()
-    audit.record(
-        session,
-        operation="coverage_ledger.record",
-        target_type="analysis_coverage_ledger",
-        target_id=ledger.id,
-        case_id=case_id,
-    )
-    session.commit()
+        created_pairs: list[tuple[models.AnalysisCoverageItem, str]] = []
+        for mat in materials:
+            fv = (
+                fv_by_id.get(mat.original_file_version_id)
+                if mat.original_file_version_id
+                else latest_fv_by_mat.get(mat.id)
+            )
+            fv_id = fv.id if fv else None
+            run = runs_by_id.get(fv.active_parse_run_id) if fv and fv.active_parse_run_id else None
+            total_pages = unit_counts.get(run.id) if run else None
+
+            read_pages_raw = set(reads.get(fv_id, set())) if fv_id else set()
+            pages_list = sorted(p for p in read_pages_raw if p > 0)
+
+            if run is None or run.status in ("failed", "unsupported"):
+                scope = "parse_error"
+            elif read_pages_raw and (
+                FULL_SENTINEL in read_pages_raw
+                or (total_pages is not None and total_pages > 0 and len(pages_list) >= total_pages)
+            ):
+                scope = "full"
+            elif read_pages_raw:
+                scope = "partial"
+            else:
+                scope = "unread"
+
+            item = models.AnalysisCoverageItem(
+                id=uuid.uuid4(),
+                case_id=case_id,
+                ledger_id=ledger.id,
+                material_id=mat.id,
+                file_version_id=fv_id,
+                read_scope=scope,
+                pages_read=pages_list,
+                total_pages=total_pages,
+                created_at=_now(),
+            )
+            session.add(item)
+            created_pairs.append((item, mat.display_name))
+
+        session.flush()
+        audit.record(
+            session,
+            operation="coverage_ledger.record",
+            target_type="analysis_coverage_ledger",
+            target_id=ledger.id,
+            case_id=case_id,
+        )
+        session.commit()
+    except Exception:
+        if observed_reads is None:
+            _restore_reads(case_id, reads)
+        raise
     return _ledger_out(case_id, analysis_version_id, ledger, created_pairs)
 
 

@@ -21,7 +21,7 @@ router = APIRouter(prefix="/api/v1/cases/{case_id}", tags=["analysis"],
 
 
 def _match(path_value: str, body_value, field: str) -> None:
-    if str(body_value) != str(path_value):
+    if uuid_of(path_value, field) != body_value:
         raise WorkbenchError(ErrorCode.INVALID_INPUT, "路径与请求体中的标识不一致",
                              {"field": field})
 

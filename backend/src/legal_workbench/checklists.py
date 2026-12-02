@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -29,7 +30,7 @@ def _utc_now() -> datetime:
 
 
 def _local_today():
-    return datetime.now().astimezone().date()
+    return datetime.now(ZoneInfo("Asia/Shanghai")).date()
 
 
 def _item_out(row: models.StageChecklistItem) -> StageChecklistItemOut:

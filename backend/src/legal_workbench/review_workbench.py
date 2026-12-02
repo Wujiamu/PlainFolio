@@ -344,6 +344,7 @@ def update_link(
     ):
         raise WorkbenchError(ErrorCode.CONFLICT, "核对锚点已被修改，请刷新后重试")
 
+    analysis_id = row.analysis_id
     audit.record(
         session,
         operation="review_link.update",
@@ -353,7 +354,7 @@ def update_link(
     )
     session.commit()
     session.expire_all()
-    return list_links(session, payload.case_id, analysis_id=row.analysis_id)
+    return list_links(session, payload.case_id, analysis_id=analysis_id)
 
 
 def remove_link(

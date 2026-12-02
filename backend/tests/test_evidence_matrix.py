@@ -115,6 +115,19 @@ def test_evidence_matrix_gaps_csv_cross_case_and_archive(client, db):
     )
     assert rem.status_code == 200, rem.text
 
+    # 已删除单元格若仍携带旧 expected_revision，不得静默重建，必须返回 409 冲突
+    stale_upsert = client.post(
+        f"/api/v1/cases/{case_id}/evidence-matrix/cells",
+        json={
+            "case_id": case_id,
+            "proposition_id": p1,
+            "evidence_item_id": str(ev_id),
+            "strength": "direct",
+            "expected_revision": cell_rev,
+        },
+    )
+    assert stale_upsert.status_code == 409, stale_upsert.text
+
     # 归档只读
     ov = _overview(client, case_id)
     assert client.post(

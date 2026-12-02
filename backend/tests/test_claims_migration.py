@@ -127,7 +127,7 @@ def test_upgrade_from_parent_adds_claims_and_downgrade_restores(drill):
             {"id": str(legacy_id)})
     engine.dispose()
 
-    _alembic("upgrade", "head", migrator_url, app_url)
+    _alembic("upgrade", "0008_claim_amounts", migrator_url, app_url)
     engine = drill.make_engine(migrator_url)
     with engine.begin() as conn:
         tables = set(conn.execute(text(
@@ -212,7 +212,7 @@ def test_downgrade_keeps_other_domains(drill):
     """0008 降级只删 claims 的 seq 行与审计，进度等其它领域不受影响。"""
     migrator_url, app_url = drill.migrator_url, drill.app_url
     parent = _parent_revision()
-    _alembic("upgrade", "head", migrator_url, app_url)
+    _alembic("upgrade", "0008_claim_amounts", migrator_url, app_url)
     engine = drill.make_engine(migrator_url)
     case_id = uuid.uuid4()
     with engine.begin() as conn:

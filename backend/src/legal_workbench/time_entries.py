@@ -12,7 +12,7 @@ import uuid
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from . import audit, cases, models, time_export, workload
@@ -119,7 +119,10 @@ def _resolve_rate_category(session: Session, code: str | None) -> str | None:
             raise _err(ErrorCode.INVALID_INPUT, f"费率类别不存在：{cleaned}")
         return found
     return session.execute(
-        select(models.RateCategory.code).where(models.RateCategory.is_default.is_(True))
+        select(models.RateCategory.code)
+        .where(models.RateCategory.is_default.is_(True))
+        .order_by(models.RateCategory.updated_at.desc())
+        .limit(1)
     ).scalar_one_or_none()
 
 
@@ -339,6 +342,8 @@ def list_rate_categories(session: Session) -> RateCategoriesOutput:
 
 def save_rate_category(session: Session, payload: SaveRateCategoryInput) -> RateCategoriesOutput:
     begin_write(session)
+    # 排他事务锁串行化费率类别更新，避免并发切换 is_default 出现双默认行。
+    session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": 9021001})
     code = payload.code.strip()
     label = payload.label.strip()
     currency = payload.currency.strip().upper()

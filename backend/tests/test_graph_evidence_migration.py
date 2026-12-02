@@ -41,8 +41,8 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 DRILL_DB = "legal_workbench_graph_drill"
 REV_0006 = "0006_case_archive_time"
 REV_0007 = "0007_graph_evidence"
-# 正式链的 head 是 0009；本文件仍逐项核对 0007 的对象与 alembic check。
-REV_HEAD = "0009_case_metadata"
+# 正式链已演进至 0012；本文件仍逐项核对 0007 的对象、从 0006 直升 head（0012）与 alembic check。
+REV_HEAD = "0012_bbox_review_workbench"
 
 NEW_TABLES = (
     "case_entities", "entity_aliases", "case_relations", "graph_sources",
@@ -168,126 +168,128 @@ def test_upgrade_0006_to_0007_and_back(drill_db):
     legacy_id = uuid.uuid4()
     node_id = uuid.uuid4()
     engine = create_engine(sqlalchemy_url(app_url), future=True)
-    with engine.begin() as conn:
-        assert not (set(NEW_TABLES) & _tables(conn))
-        conn.execute(text(
-            "INSERT INTO cases (id, title, revision) VALUES (:id, 'TEST-ONLY 0006 旧案', 0)"),
-            {"id": str(legacy_id)})
-        conn.execute(text(
-            "INSERT INTO progress_nodes (id, case_id, kind, title, state, position, "
-            "created_by, updated_by) VALUES (:id, :c, 'stage', '庭前程序', "
-            "'in_progress', 0, 'human', 'human')"),
-            {"id": str(node_id), "c": str(legacy_id)})
-        conn.execute(text(
-            "INSERT INTO time_entries (id, case_id, node_title, work_date, hours, "
-            "source, created_by) VALUES (:id, :c, '阅卷', CURRENT_DATE, 0.5, "
-            "'manual', 'local-web')"), {"id": str(uuid.uuid4()), "c": str(legacy_id)})
-
-    _alembic("upgrade", "head", migrator_url, app_url)
-    with engine.begin() as conn:
-        # revision id fits the untouched VARCHAR(32) alembic_version column
-        version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-        assert version == REV_HEAD and len(REV_HEAD) <= 32
-        width = conn.execute(text(
-            "SELECT character_maximum_length FROM information_schema.columns "
-            "WHERE table_name='alembic_version' AND column_name='version_num'"
-        )).scalar_one()
-        assert width == 32
-        assert set(NEW_TABLES) <= _tables(conn)
-        # legacy rows survive untouched
-        assert conn.execute(text("SELECT archived_at FROM cases WHERE id=:id"),
-                            {"id": str(legacy_id)}).scalar_one() is None
-        assert conn.execute(text("SELECT count(*) FROM progress_nodes WHERE case_id=:id"),
-                            {"id": str(legacy_id)}).scalar_one() == 1
-        assert conn.execute(text("SELECT count(*) FROM time_entries WHERE case_id=:id"),
-                            {"id": str(legacy_id)}).scalar_one() == 1
-        # domain sequence rows for the two new domains exist after the upgrade
-        conn.execute(text(
-            "INSERT INTO case_change_seq (case_id, domain, seq) VALUES "
-            "(:c, 'progress', 4), (:c, 'graph', 2), (:c, 'evidence', 3)"),
-            {"c": str(legacy_id)})
-        # server defaults are real SQL expressions, not double-quoted literals
-        defaults = dict(conn.execute(text(
-            "SELECT table_name || '.' || column_name, column_default "
-            "FROM information_schema.columns WHERE column_default IS NOT NULL "
-            "AND table_name = ANY(:tables)"), {"tables": list(NEW_TABLES)}).all())
-        assert defaults["case_entities.roles"] == "'[]'::jsonb"
-        assert defaults["case_relations.attrs"] == "'{}'::jsonb"
-        assert defaults["relation_graph_snapshots.created_by"] == "'human'::text"
-        assert defaults["snapshot_consents.created_by"] == "'human'::text"
-        assert defaults["evidence_items.source_kind"] == "'manual'::text"
-        assert defaults["evidence_items.review_state"] == "'confirmed'::text"
-        assert defaults["evidence_item_bindings.review_state"] == "'confirmed'::text"
-        assert defaults["graph_changes.review_state"] == "'none'::text"
-        assert defaults["evidence_changes.review_state"] == "'none'::text"
-        # omitted-column insert really produces usable values
-        eid = _entity(conn, legacy_id)
-        roles = conn.execute(text("SELECT roles FROM case_entities WHERE id=:id"),
-                             {"id": str(eid)}).scalar_one()
-        assert roles == []
-        snap = _snapshot(conn, legacy_id, _graph(conn, legacy_id))
-        actor = conn.execute(text(
-            "SELECT created_by FROM relation_graph_snapshots WHERE id=:id"),
-            {"id": str(snap)}).scalar_one()
-        assert actor == "human"
-        # app role can write graph.* / evidence.* audit rows (widened CHECK)
-        for op in ("graph.add_entity", "graph.create_snapshot",
-                   "graph.add_snapshot_consent", "evidence.add_group",
-                   "evidence.import_catalog"):
+    try:
+        with engine.begin() as conn:
+            assert not (set(NEW_TABLES) & _tables(conn))
             conn.execute(text(
-                "INSERT INTO audit_events (id, case_id, actor, operation, target_type) "
-                "VALUES (:id, :c, 'local-web', :op, 'graph')"),
-                {"id": str(uuid.uuid4()), "c": str(legacy_id), "op": op})
+                "INSERT INTO cases (id, title, revision) VALUES (:id, 'TEST-ONLY 0006 旧案', 0)"),
+                {"id": str(legacy_id)})
+            conn.execute(text(
+                "INSERT INTO progress_nodes (id, case_id, kind, title, state, position, "
+                "created_by, updated_by) VALUES (:id, :c, 'stage', '庭前程序', "
+                "'in_progress', 0, 'human', 'human')"),
+                {"id": str(node_id), "c": str(legacy_id)})
+            conn.execute(text(
+                "INSERT INTO time_entries (id, case_id, node_title, work_date, hours, "
+                "source, created_by) VALUES (:id, :c, '阅卷', CURRENT_DATE, 0.5, "
+                "'manual', 'local-web')"), {"id": str(uuid.uuid4()), "c": str(legacy_id)})
 
-    # unknown operations still rejected (closed set)
-    with pytest.raises(IntegrityError):
+        _alembic("upgrade", "head", migrator_url, app_url)
+        with engine.begin() as conn:
+            # revision id fits the untouched VARCHAR(32) alembic_version column
+            version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+            assert version == REV_HEAD and len(REV_HEAD) <= 32
+            width = conn.execute(text(
+                "SELECT character_maximum_length FROM information_schema.columns "
+                "WHERE table_name='alembic_version' AND column_name='version_num'"
+            )).scalar_one()
+            assert width == 32
+            assert set(NEW_TABLES) <= _tables(conn)
+            # legacy rows survive untouched
+            assert conn.execute(text("SELECT archived_at FROM cases WHERE id=:id"),
+                                {"id": str(legacy_id)}).scalar_one() is None
+            assert conn.execute(text("SELECT count(*) FROM progress_nodes WHERE case_id=:id"),
+                                {"id": str(legacy_id)}).scalar_one() == 1
+            assert conn.execute(text("SELECT count(*) FROM time_entries WHERE case_id=:id"),
+                                {"id": str(legacy_id)}).scalar_one() == 1
+            # domain sequence rows for the two new domains exist after the upgrade
+            conn.execute(text(
+                "INSERT INTO case_change_seq (case_id, domain, seq) VALUES "
+                "(:c, 'progress', 4), (:c, 'graph', 2), (:c, 'evidence', 3)"),
+                {"c": str(legacy_id)})
+            # server defaults are real SQL expressions, not double-quoted literals
+            defaults = dict(conn.execute(text(
+                "SELECT table_name || '.' || column_name, column_default "
+                "FROM information_schema.columns WHERE column_default IS NOT NULL "
+                "AND table_name = ANY(:tables)"), {"tables": list(NEW_TABLES)}).all())
+            assert defaults["case_entities.roles"] == "'[]'::jsonb"
+            assert defaults["case_relations.attrs"] == "'{}'::jsonb"
+            assert defaults["relation_graph_snapshots.created_by"] == "'human'::text"
+            assert defaults["snapshot_consents.created_by"] == "'human'::text"
+            assert defaults["evidence_items.source_kind"] == "'manual'::text"
+            assert defaults["evidence_items.review_state"] == "'confirmed'::text"
+            assert defaults["evidence_item_bindings.review_state"] == "'confirmed'::text"
+            assert defaults["graph_changes.review_state"] == "'none'::text"
+            assert defaults["evidence_changes.review_state"] == "'none'::text"
+            # omitted-column insert really produces usable values
+            eid = _entity(conn, legacy_id)
+            roles = conn.execute(text("SELECT roles FROM case_entities WHERE id=:id"),
+                                 {"id": str(eid)}).scalar_one()
+            assert roles == []
+            snap = _snapshot(conn, legacy_id, _graph(conn, legacy_id))
+            actor = conn.execute(text(
+                "SELECT created_by FROM relation_graph_snapshots WHERE id=:id"),
+                {"id": str(snap)}).scalar_one()
+            assert actor == "human"
+            # app role can write graph.* / evidence.* audit rows (widened CHECK)
+            for op in ("graph.add_entity", "graph.create_snapshot",
+                       "graph.add_snapshot_consent", "evidence.add_group",
+                       "evidence.import_catalog"):
+                conn.execute(text(
+                    "INSERT INTO audit_events (id, case_id, actor, operation, target_type) "
+                    "VALUES (:id, :c, 'local-web', :op, 'graph')"),
+                    {"id": str(uuid.uuid4()), "c": str(legacy_id), "op": op})
+
+        # unknown operations still rejected (closed set)
+        with pytest.raises(IntegrityError):
+            with engine.begin() as conn:
+                conn.execute(text(
+                    "INSERT INTO audit_events (id, actor, operation, target_type) "
+                    "VALUES (:id, 'local-web', 'graph.not_a_command', 'graph')"),
+                    {"id": str(uuid.uuid4())})
+
+        # ORM metadata and the migrated database agree (no pending autogenerate ops)
+        env = dict(os.environ, LWB_MIGRATION_URL=migrator_url, LWB_DATABASE_URL=app_url)
+        check = subprocess.run([sys.executable, "-m", "alembic", "check"],
+                               cwd=BACKEND_DIR, env=env, capture_output=True, text=True)
+        assert check.returncode == 0, check.stdout + check.stderr
+        assert "No new upgrade operations detected" in check.stdout + check.stderr
+
+        # downgrade removes every new object, restores the old audit set, keeps legacy data
+        _alembic("downgrade", REV_0006, migrator_url, app_url)
+        with engine.begin() as conn:
+            assert not (set(NEW_TABLES) & _tables(conn))
+            # each domain revision clears only its own sequence rows
+            domains = conn.execute(text(
+                "SELECT domain FROM case_change_seq WHERE case_id=:id"), {"id": str(legacy_id)}
+            ).scalars().all()
+            assert domains == ["progress"], domains
+            assert conn.execute(text("SELECT count(*) FROM cases WHERE id=:id"),
+                                {"id": str(legacy_id)}).scalar_one() == 1
+            assert conn.execute(text("SELECT count(*) FROM progress_nodes WHERE case_id=:id"),
+                                {"id": str(legacy_id)}).scalar_one() == 1
+            funcs = conn.execute(text(
+                "SELECT proname FROM pg_proc WHERE proname IN "
+                "('lwb_snapshot_immutable', 'lwb_consent_immutable')")).scalars().all()
+            assert funcs == []
+        with pytest.raises(IntegrityError):
+            with engine.begin() as conn:
+                conn.execute(text(
+                    "INSERT INTO audit_events (id, actor, operation, target_type) "
+                    "VALUES (:id, 'local-web', 'graph.add_entity', 'graph')"),
+                    {"id": str(uuid.uuid4())})
         with engine.begin() as conn:
             conn.execute(text(
                 "INSERT INTO audit_events (id, actor, operation, target_type) "
-                "VALUES (:id, 'local-web', 'graph.not_a_command', 'graph')"),
+                "VALUES (:id, 'local-web', 'progress.add_node', 'progress')"),
                 {"id": str(uuid.uuid4())})
 
-    # ORM metadata and the migrated database agree (no pending autogenerate ops)
-    env = dict(os.environ, LWB_MIGRATION_URL=migrator_url, LWB_DATABASE_URL=app_url)
-    check = subprocess.run([sys.executable, "-m", "alembic", "check"],
-                           cwd=BACKEND_DIR, env=env, capture_output=True, text=True)
-    assert check.returncode == 0, check.stdout + check.stderr
-    assert "No new upgrade operations detected" in check.stdout + check.stderr
-
-    # downgrade removes every new object, restores the old audit set, keeps legacy data
-    _alembic("downgrade", REV_0006, migrator_url, app_url)
-    with engine.begin() as conn:
-        assert not (set(NEW_TABLES) & _tables(conn))
-        # each domain revision clears only its own sequence rows
-        domains = conn.execute(text(
-            "SELECT domain FROM case_change_seq WHERE case_id=:id"), {"id": str(legacy_id)}
-        ).scalars().all()
-        assert domains == ["progress"], domains
-        assert conn.execute(text("SELECT count(*) FROM cases WHERE id=:id"),
-                            {"id": str(legacy_id)}).scalar_one() == 1
-        assert conn.execute(text("SELECT count(*) FROM progress_nodes WHERE case_id=:id"),
-                            {"id": str(legacy_id)}).scalar_one() == 1
-        funcs = conn.execute(text(
-            "SELECT proname FROM pg_proc WHERE proname IN "
-            "('lwb_snapshot_immutable', 'lwb_consent_immutable')")).scalars().all()
-        assert funcs == []
-    with pytest.raises(IntegrityError):
+        # re-upgrade works on the same database
+        _alembic("upgrade", "head", migrator_url, app_url)
         with engine.begin() as conn:
-            conn.execute(text(
-                "INSERT INTO audit_events (id, actor, operation, target_type) "
-                "VALUES (:id, 'local-web', 'graph.add_entity', 'graph')"),
-                {"id": str(uuid.uuid4())})
-    with engine.begin() as conn:
-        conn.execute(text(
-            "INSERT INTO audit_events (id, actor, operation, target_type) "
-            "VALUES (:id, 'local-web', 'progress.add_node', 'progress')"),
-            {"id": str(uuid.uuid4())})
-
-    # re-upgrade works on the same database
-    _alembic("upgrade", "head", migrator_url, app_url)
-    with engine.begin() as conn:
-        assert set(NEW_TABLES) <= _tables(conn)
-    engine.dispose()
+            assert set(NEW_TABLES) <= _tables(conn)
+    finally:
+        engine.dispose()
 
 
 def test_app_role_dml_on_all_new_tables(drill_db):
