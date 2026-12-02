@@ -1,5 +1,12 @@
 # 变更记录
 
+## 2026-12-02 · `v0.1.0` 实机验收收尾与变更单封板（`v0.1.0` + `0009_case_metadata` · 零迁移）
+
+- **Windows 真机验收完成**：承办人于真实 Windows 10/11 宿主机完成全流程验收并打勾（[WINDOWS_CHECKLIST.md](docs/WINDOWS_CHECKLIST.md)），同步确认 Windows `.exe` 安装包与 `scripts\lwb.cmd agent-*` 授权命令可用。
+- **macOS 隔离实机补验闭环**：在临时库 `legal_workbench_v010_accept` 与隔离目录 `/tmp/pf-v010-accept-home` 上完成 Agent 硬围栏全流程实测（`agent-status`/`agent-grant`/`agent-revoke`/`agent-allow-all --confirm`/`agent-lock` 与 57 工具真实 stdio 握手）、实例指针 `register-instance` + `run-mcp.py --print-plan` 解析、3 份插件 Skill 围栏核对、Codex 隔离市场安装启用、本地 Hermes (`legal_deepseek`) 最小连通性确认，以及定向 163 passed 复测（本地留证 `docs/reports/20261202-v0.1.0剩余验收与封板留证.md`）。
+- **变更单封板归档**：将 [20261125-Agent访问硬围栏与授权收紧](docs/archive/changes/20261125-Agent访问硬围栏与授权收紧.md)、[20261124-通用Agent插件包](docs/archive/changes/20261124-通用Agent插件包.md) 与 [20261124-桌面安装包打包工程](docs/archive/changes/20261124-桌面安装包打包工程.md) 迁入 `docs/archive/changes/`（安装包余项：干净 macOS 图形冷启动、正式代码签名与公证已转入 `docs/NEXT_STEPS.md`）。
+- **立项 `v0.1.1`**：落盘总变更单 [20261202-v0.1.1-全量演进与任务包](docs/changes/20261202-v0.1.1-全量演进与任务包.md) 与细粒度多 Agent 协作任务包体系（[任务包总控手册](docs/plans/v0.1.1-task-packs/README.md)），准备分 Wave 推进。
+
 ## 2026-11-29 · README 下载引导与示例案卷打包（`v0.1.0` + `0009_case_metadata` · 零迁移）
 
 - **背景**：README 面向不会用 GitHub 的律师群体，但全文没有任何 `.exe` / `.dmg` 下载入口，只有「交给 AI Agent 部署」与「自己开终端」两条路；虚构示例案卷也只以仓库相对路径出现，安装包用户无法取得。
@@ -45,7 +52,7 @@
 
 ## 2026-11-25 · Agent 访问硬围栏与授权收紧（路线 2 · `0009_case_metadata` · 零迁移源码完成）
 
-- **版本基线与兼容性**：零数据库迁移（维持 `0009_case_metadata`）；未改动 `.env`、`var/`、真实案件数据或网页端行为。关联变更单见 [20261125-Agent访问硬围栏与授权收紧](docs/changes/20261125-Agent访问硬围栏与授权收紧.md)。
+- **版本基线与兼容性**：零数据库迁移（维持 `0009_case_metadata`）；未改动 `.env`、`var/`、真实案件数据或网页端行为。关联变更单见 [20261125-Agent访问硬围栏与授权收紧](docs/archive/changes/20261125-Agent访问硬围栏与授权收紧.md)。
 - **默认锁死＋单案授权（后端 / MCP）**：
   - 新增 [agent_access.py](backend/src/legal_workbench/agent_access.py)：策略文件默认 `<工作台目录>/var/runtime/agent-access.json`（**默认不存在 = `deny_all`**），原子写入、权限 `0600`，只含 `mode` / `allowed_case_ids` / `allow_create_case` / `updated_at`，无凭据、无案件正文；文件损坏、缺字段或含非法 UUID 一律降级 `deny_all`。
   - [mcp_server.py](backend/src/legal_workbench/mcp_server.py) 的 **52 个带 `case_id` 工具全部套 `_case_guard`**，在开会话与任何服务调用之前校验 UUID 与授权；`list_cases` 在 `deny_all` 下只允许 `limit=0` 探活、在 `allowlist` 下只返回已授权案件（`total` 仅计授权范围，新增 [cases.list_cases_by_ids](backend/src/legal_workbench/cases.py)）；`create_case` 默认拒绝；新增只读自检 `get_access_policy`；模块导入期 `_enforce_case_fence()` 缺一个围栏即启动失败。**不暴露任何授权/解锁工具。**
@@ -58,10 +65,10 @@
 ## 2026-11-24 · 通用 Agent 插件包与桌面安装包打包工程（`0009_case_metadata` · 零迁移源码完成，待实机验收）
 
 - **版本基线与定位**：零数据库迁移，保持现有本机 `127.0.0.1:8765` 源码运行环境与数据目录不变；两项功能均已完成源码与自动化验证，尚未在外部客户端与真机执行安装器验收。
-- **通用 Agent 插件包（[20261124-通用Agent插件包](docs/changes/20261124-通用Agent插件包.md)）**：
+- **通用 Agent 插件包（[20261124-通用Agent插件包](docs/archive/changes/20261124-通用Agent插件包.md)）**：
   - 实例发现与路径解耦：[config.py](backend/src/legal_workbench/config.py) 新增 `instance_config_path()` / `resolve_home_dir()` / `write_instance_pointer()`（仅写路径与时间戳，`0600` 无凭据）；[scripts/lwb](scripts/lwb) 新增 `register-instance`；[pyproject.toml](backend/pyproject.toml) 注册 `lwb-cli` / `lwb-mcp` / `lwb-doctor`。
   - 便携插件包：`plugins/plainfolio/`（`plugin.json`、`mcp.json`/`.mcp.json`、纯标准库启动器 `scripts/run-mcp.py`、三个面向律师的业务 Skill，排除内部验收 SOP）与本地市场清单 [.agents/plugins/marketplace.json](.agents/plugins/marketplace.json)（后继已由 2026-11-25 路线 2 收紧为默认锁死＋单案授权）。
-- **桌面安装包打包工程（[20261124-桌面安装包打包工程](docs/changes/20261124-桌面安装包打包工程.md) · [PACKAGING](docs/PACKAGING.md)）**：
+- **桌面安装包打包工程（[20261124-桌面安装包打包工程](docs/archive/changes/20261124-桌面安装包打包工程.md) · [PACKAGING](docs/PACKAGING.md)）**：
   - 只读程序目录与可写数据目录解耦：新增 [runtime_paths.py](backend/src/legal_workbench/runtime_paths.py)，打包态数据落平台用户目录（macOS `~/Library/Application Support/PlainFolio`、Windows `%LOCALAPPDATA%\PlainFolio`），源码态严格回退 `ROOT`。
   - 新增桌面统一入口 [desktop_launcher.py](backend/src/legal_workbench/desktop_launcher.py)（冻结态 `--run-*` 自复用、首次自动建库初始化、升级前调用 `backup.py` 全量备份并校验后再迁移、单实例锁）与 `packaging/` 跨平台组装脚本（`stage_bundle.py`、`plainfolio.spec`、`build_macos_dmg.py`、`windows/plainfolio.iss`、`build_windows_exe.py`；卸载不删用户数据目录；干跑校验全部通过）。
 

@@ -1,6 +1,6 @@
 # 桌面安装包（macOS `.dmg` / Windows `.exe`）
 
-> 适用基线：`v0.1.0` + `0009_case_metadata`（承接 [通用 Agent 插件包](changes/20261124-通用Agent插件包.md)）。
+> 适用基线：`v0.1.0` + `0009_case_metadata`（承接 [通用 Agent 插件包](archive/changes/20261124-通用Agent插件包.md)）。
 >
 > 本文说明打包形态、目录布局、构建流程与实机自检清单；当前构建与真机验收进度统一见 [NEXT_STEPS.md](NEXT_STEPS.md)。仓库已配置 `.github/workflows/release-installers.yml` 自动产出未签名的双端安装包与 SHA-256 校验文件。
 

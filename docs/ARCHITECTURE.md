@@ -105,13 +105,13 @@ Agent 通过 CLI 或 MCP 调用，进程在本机运行，读的是同一套数�
 - 传出：材料摘要、检索命中与上下文、提取文本、分析版本正文、任务状态。
 - 不传出：数据库连接串或凭据、其他案件的内容。
 - Agent 无法：删除原件、执行任意 SQL、覆盖式恢复备份、跨案读取（数据库与服务层都拒绝）。
-- **默认锁死**：MCP 层在进入任何数据库读取前先过 `agent_access` 门禁。策略文件不存在即 `deny_all`，除 `list_cases(limit=0)` 探活与两组规则外一律 `forbidden`；`allowlist` 下 `list_cases` 只返回已授权案件，`total` 只计授权范围，不泄露库中其他案件的存在与数量。授权只能由承办人在本机执行 `scripts/lwb agent-grant <case_id>`，用完 `agent-revoke` / `agent-lock` 收回。见 [Agent 访问硬围栏](changes/20261125-Agent访问硬围栏与授权收紧.md)。
+- **默认锁死**：MCP 层在进入任何数据库读取前先过 `agent_access` 门禁。策略文件不存在即 `deny_all`，除 `list_cases(limit=0)` 探活与两组规则外一律 `forbidden`；`allowlist` 下 `list_cases` 只返回已授权案件，`total` 只计授权范围，不泄露库中其他案件的存在与数量。授权只能由承办人在本机执行 `scripts/lwb agent-grant <case_id>`，用完 `agent-revoke` / `agent-lock` 收回。见 [Agent 访问硬围栏](archive/changes/20261125-Agent访问硬围栏与授权收紧.md)。
 - 边界说明：工作台不内置 LLM 调用或任意代码执行沙箱；图表实质复核（[chart-substantive-review](skills/chart-substantive-review/SKILL.md)）与非标表格外部 Python 聚合（[nonstandard-table-script-sop](skills/nonstandard-table-script-sop/SKILL.md)）均通过 `docs/skills/` 模板交由外部 Agent 侧执行，经 `export-chart-audit-bundle` 与幂等待确认命令交互。
 
 ## 支持范围
 
 - 分发形态：源码态（现有方式）与桌面安装包（macOS `.dmg` / Windows `.exe`）。打包构建与验收现状见 [NEXT_STEPS.md](NEXT_STEPS.md)，打包架构与自检清单见 [PACKAGING.md](PACKAGING.md)。
-- 平台：macOS（Apple Silicon 已实机验证）；Windows 10/11 已完成跨平台代码适配、桌面与生命周期启动器（`素章.bat` / `scripts/lwb.cmd`）、线程版 OCR 超时保护及模拟单测，待在真实 Windows 宿主机按 [WINDOWS_CHECKLIST.md](WINDOWS_CHECKLIST.md) 执行实机验收；Linux 未验证。
+- 平台：macOS（Apple Silicon 已实机验证）；Windows 10/11 已完成跨平台代码适配、桌面与生命周期启动器（`素章.bat` / `scripts/lwb.cmd`）、线程版 OCR 超时保护、模拟单测及承办人真机实测（见 [WINDOWS_CHECKLIST.md](WINDOWS_CHECKLIST.md)）；Linux 未验证。
 - 规模：单机单用户。实测 1000 文件 / 10000 页 / 33100 段落 / 120305 个精确值，索引 128 秒，检索 P95 415ms（单字扫描 545ms）。
 - 并发：单 worker 串行处理；多客户端可并发读，写走 CAS 与数据库锁。
 - 未覆盖：多用户、权限分级、跨机同步、云存储、加密静态数据、审计合规留存。
