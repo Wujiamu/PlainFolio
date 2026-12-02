@@ -28,6 +28,11 @@ def _err(code: ErrorCode, message: str) -> WorkbenchError:
     return WorkbenchError(code, message)
 
 
+def _utc_now() -> datetime:
+    """当前 UTC 时刻（唯一取时入口，测试可替换本函数固定时钟）。"""
+    return datetime.now(timezone.utc)
+
+
 def _local_zone():
     """与 :func:`_local_today` 同源的本地时区（本机单用户口径）。"""
     return datetime.now().astimezone().tzinfo or timezone.utc
@@ -112,7 +117,7 @@ def start_timer(session: Session, payload: StartTimerInput) -> TimeEntryOut:
     cases.lock_case_writable(session, payload.case_id)
     if running_entry(session, payload.case_id) is not None:
         raise _err(ErrorCode.INVALID_INPUT, "已有进行中的计时，请先停止")
-    now = datetime.now(timezone.utc)
+    now = _utc_now()
     row = models.TimeEntry(
         id=uuid.uuid4(), case_id=payload.case_id, node_id=payload.node_id,
         node_title=payload.node_title.strip(), work_date=_local_today(),
@@ -136,7 +141,7 @@ def stop_timer(session: Session, payload: StopTimerInput) -> TimeEntryOut:
         raise _err(ErrorCode.INVALID_INPUT, "该记录是补录工时，不是计时记录")
     if row.stopped_at is not None:
         raise _err(ErrorCode.INVALID_INPUT, "该计时已停止")
-    now = datetime.now(timezone.utc)
+    now = _utc_now()
     # 跨日拆分：按本地日历日（单段再以 24h 封顶）落成多行，总时长只取整一次，
     # 各行按累计刻钟数分配，行的 started_at/stopped_at 首尾相接。
     segments = _quarter_allocations(row.started_at, now,
@@ -185,7 +190,7 @@ def remove_entry(session: Session, payload: RemoveTimeEntryInput) -> TimeEntryOu
     row = session.get(models.TimeEntry, payload.entry_id)
     if row is None or row.case_id != payload.case_id or row.removed_at is not None:
         raise _err(ErrorCode.NOT_FOUND, "工时记录不存在")
-    row.removed_at = datetime.now(timezone.utc)
+    row.removed_at = _utc_now()
     session.flush()
     audit.record(session, operation="time.remove", target_type="time_entry",
                  target_id=row.id, case_id=payload.case_id)

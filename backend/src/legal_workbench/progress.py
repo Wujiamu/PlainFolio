@@ -398,6 +398,11 @@ def add_node(session: Session, payload: AddNodeInput, *, actor: str, entry: str)
                 models.ProgressNode.request_key == payload.request_key)
         ).scalar_one_or_none()
         if existing is not None:
+            if existing.removed_at is not None:
+                raise _err(
+                    ErrorCode.CONFLICT,
+                    "该 request_key 对应节点已删除，如需恢复请调用 restore_node 或更换 request_key",
+                )
             return get_progress(session, payload.case_id)  # idempotent replay
     _validate_new_node(rules, session, payload.case_id, payload.kind, payload.title,
                        payload.state, payload.parent_id)
@@ -886,8 +891,26 @@ def revert_change(session: Session, payload: ChangeIdInput, *, actor: str, entry
         raise _err(ErrorCode.NOT_FOUND, "变更记录不存在")
     if change.review_state not in ("pending", "accepted", "none"):
         raise _err(ErrorCode.INVALID_INPUT, "该变更已撤回或不可撤回")
-    # 整体核对：任一受影响节点此后被改过则拒绝，不做半截撤回（审查 03/05）。
+    # 整体核对：按节点聚合同一笔变更内的多次修改（如让位＋K3 联动），取最终 after_rev
+    # 与当前修订号核对，并在执行逆操作前合并为净变化（避免后条覆盖前条字段，R5-1）。
+    effective_diff: list[dict[str, Any]] = []
+    node_index_by_id: dict[str, int] = {}
     for item in change.diff:
+        if item["target"] != "node":
+            effective_diff.append(item)
+            continue
+        nid = item["id"]
+        idx = node_index_by_id.get(nid)
+        if idx is None:
+            node_index_by_id[nid] = len(effective_diff)
+            effective_diff.append(dict(item))
+        else:
+            merged = effective_diff[idx]
+            merged["after"] = item["after"]
+            if item["after_rev"] is not None:
+                merged["after_rev"] = item["after_rev"]
+
+    for item in effective_diff:
         if item["target"] != "node":
             continue
         current = session.get(models.ProgressNode, uuid.UUID(item["id"]))
@@ -896,12 +919,12 @@ def revert_change(session: Session, payload: ChangeIdInput, *, actor: str, entry
         if item["after_rev"] is not None and current.revision != item["after_rev"]:
             raise _err(ErrorCode.CONFLICT, "节点已被后续修改，无法撤回，请人工处理")
     # 撤回新建＝软删除：若这些节点下此后又挂了有效子节点，整笔拒绝（审查 05）。
-    created_ids = {uuid.UUID(item["id"]) for item in change.diff
+    created_ids = {uuid.UUID(item["id"]) for item in effective_diff
                    if item["target"] == "node" and item["before"] is None and item["after"] is not None}
     # 审查 N4：软删型逆操作（撤回恢复/「撤回的撤回」把现有节点软删）同样检查其下有效子节点。
     # 含 remove_node 本身（before 有效→after 软删）与 revert_change 的恢复逆操作
     # （before 软删→after 有效，撤回它即把节点重新软删）。
-    softdelete_ids = {uuid.UUID(item["id"]) for item in change.diff
+    softdelete_ids = {uuid.UUID(item["id"]) for item in effective_diff
                       if item["target"] == "node" and item["after"] is not None
                       and item["before"] is not None
                       and (item["after"].get("removed_at") is not None)
@@ -915,7 +938,7 @@ def revert_change(session: Session, payload: ChangeIdInput, *, actor: str, entry
             if node.parent_id in guard_ids and node.id not in guard_ids:
                 raise _err(ErrorCode.CONFLICT, "该节点下已有后续新增的子节点，无法整体撤回，请人工处理")
     # 撤回移动＝还原父级与顺序：目标父级须仍有效，且不成环（审查 05）。
-    for item in change.diff:
+    for item in effective_diff:
         if item["target"] != "node" or item["before"] is None:
             continue
         before_parent = item["before"]["parent_id"]
@@ -925,7 +948,7 @@ def revert_change(session: Session, payload: ChangeIdInput, *, actor: str, entry
                 raise _err(ErrorCode.CONFLICT, "原父节点已删除，无法撤回移动，请人工处理")
     reverse_diff: list[dict[str, Any]] = []
     timestamp = _now()
-    for item in change.diff:
+    for item in effective_diff:
         if item["target"] == "relation":
             current = session.get(models.ProgressRelation, uuid.UUID(item["id"]))
             if current is None:

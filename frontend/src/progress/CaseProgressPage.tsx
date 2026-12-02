@@ -351,7 +351,10 @@ function CaseProgress({ caseId }: { caseId: string }) {
                 onCommand={asyncExecute}
                 onEditRequest={(node) => setEditor({ mode: 'edit', node })}
                 onMoveRequest={(node) => setMoveNode(node)}
-                onAddRequest={(parentId, kind) => setEditor({ mode: 'add', parentId, kind })} />
+                onAddRequest={(parentId, kind) => setEditor({ mode: 'add', parentId, kind })}
+                onRelationRequest={(node) => setRelationFrom(node)}
+                onLinkRequest={(node) => setLinkNode(node)}
+                onRestoreRequest={(node) => void asyncExecute({ type: 'restore_node', node_id: node.id, expected_revision: node.revision })} />
             )}
           </section>
           <aside className="progress-aside">

@@ -1,6 +1,6 @@
 """审查：进度一致性检查（主计划第十节）。
 
-用合成数据制造悬空父节点、重复位置、多进行中阶段、悬空关系端点，
+用合成数据制造悬空父节点、重复位置、多进行中阶段、悬空关系端点、悬空关联节点，
 验证 check-consistency 能报出具体案件与节点；正常进度树不误报。
 真实 PostgreSQL；TEST-ONLY 数据。
 """
@@ -11,10 +11,12 @@ import uuid
 from sqlalchemy import text
 
 from legal_workbench import consistency, progress
-from legal_workbench.schemas import AddNodeInput, AddRelationInput, SetActiveStageInput
+from legal_workbench.schemas import (
+    AddNodeInput, AddRelationInput, LinkNodeInput, LinkTarget, SetActiveStageInput,
+)
 from legal_workbench.storage import Storage
 
-from .factories import create_case
+from .factories import build_material, create_case
 
 
 def _add(db, case_id, *, parent_id=None, kind="stage", title="阶段", state=None):
@@ -110,6 +112,31 @@ def test_relation_dangling_endpoint_is_reported(db, tmp_path):
     db.commit()
     report = consistency.check_consistency(db, store, case_id=case_id)
     assert any(i.kind == "progress_relation_dangling_endpoint" for i in report.issues)
+
+
+def test_consistency_reports_dangling_progress_link_node(db, tmp_path):
+    """有效关联指向已软删除节点时报 progress_link_dangling_node，且精确到该关联记录。"""
+    store = Storage(root=tmp_path / "data")
+    case_id = create_case(db)
+    db.commit()
+    built = build_material(db, case_id=case_id)
+    snap = _add(db, case_id, kind="stage", title="证据")
+    node = _node(snap, "证据")
+    node_id = node.id
+    snap = progress.link_node(db, LinkNodeInput(
+        case_id=case_id, node_id=node_id, target=LinkTarget(material_id=built["material_id"])),
+        actor="human", entry="local-web")
+    link_id = snap.links[0].id
+    db.commit()
+    # 直接软删除关联节点（绕过服务的关联检查），制造悬空关联
+    db.execute(text("UPDATE progress_nodes SET removed_at=now() WHERE id=:id"),
+               {"id": str(node_id)})
+    db.commit()
+    report = consistency.check_consistency(db, store, case_id=case_id)
+    issues = [i for i in report.issues if i.kind == "progress_link_dangling_node"]
+    assert len(issues) == 1, report.to_dict()
+    assert issues[0].case_id == str(case_id)
+    assert issues[0].object_id == str(link_id)
 
 
 def test_whole_database_check_keeps_cases_separate(db, tmp_path):

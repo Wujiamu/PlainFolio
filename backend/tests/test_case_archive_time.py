@@ -109,9 +109,14 @@ def test_archive_requires_no_running_timer_and_blocks_time_writes(client, db):
     assert denied.json()["code"] == "invalid_input"
 
 
-def test_timer_rounds_up_and_rejects_second_running_timer(client, db):
+def test_timer_rounds_up_and_rejects_second_running_timer(client, db, monkeypatch):
     case_id = new_case(client, "TEST-ONLY 计时")
     case_uuid = uuid.UUID(case_id)
+    # 时钟固定在本地 2026-06-15 12:00：16 分钟前仍是同一天，取整结果与本机
+    # 实际运行时刻（例如 00:05 跑测试）无关。
+    fixed = datetime(2026, 6, 15, 12, 0,
+                     tzinfo=time_entries._local_zone()).astimezone(timezone.utc)
+    monkeypatch.setattr(time_entries, "_utc_now", lambda: fixed)
     started = client.post(f"/api/v1/cases/{case_id}/time/start",
                           json={"case_id": case_id, "node_title": "起草起诉状"})
     assert started.status_code == 200, started.text
@@ -122,12 +127,13 @@ def test_timer_rounds_up_and_rejects_second_running_timer(client, db):
     assert again.status_code == 422
     # 把开始时间提前 16 分钟：960s 向上取整到 2 个 15 分钟 = 0.5h
     row = db.get(models.TimeEntry, uuid.UUID(entry["id"]))
-    row.started_at = datetime.now(timezone.utc) - timedelta(minutes=16)
+    row.started_at = fixed - timedelta(minutes=16)
     db.commit()
     stopped = client.post(f"/api/v1/cases/{case_id}/time/entries/{entry['id']}/stop",
                           json={"case_id": case_id, "entry_id": entry["id"]})
     assert stopped.status_code == 200, stopped.text
     assert stopped.json()["hours"] == 0.5
+    assert stopped.json()["work_date"] == "2026-06-15"
     # 已停止的计时不能再停
     twice = client.post(f"/api/v1/cases/{case_id}/time/entries/{entry['id']}/stop",
                         json={"case_id": case_id, "entry_id": entry["id"]})

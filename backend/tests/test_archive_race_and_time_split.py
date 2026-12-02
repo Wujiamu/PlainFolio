@@ -61,6 +61,18 @@ def _session(engine) -> Session:
     return Session(bind=engine)
 
 
+def _freeze_local_noon(monkeypatch) -> datetime:
+    """把服务层时钟固定在本地时区 2026-06-15 12:00，返回对应的 UTC 时刻。
+
+    拆分结果只由这个固定时刻决定，与本机实际运行时刻（例如凌晨 00:05 跑测试）
+    无关；起点据此向前推算，必然落在预期的本地日期上。
+    """
+    fixed = datetime(2026, 6, 15, 12, 0,
+                     tzinfo=time_entries._local_zone()).astimezone(timezone.utc)
+    monkeypatch.setattr(time_entries, "_utc_now", lambda: fixed)
+    return fixed
+
+
 # --- 1. 归档后确认/撤回 -------------------------------------------------------
 
 
@@ -342,14 +354,19 @@ def test_concurrent_remove_only_one_succeeds(db, client, test_database):
 # --- 3. 跨日计时 -------------------------------------------------------------
 
 
-def test_stop_timer_splits_25_hours_across_local_days(db, client):
-    """25 小时计时：按本地日期拆行，总工时仍是 25.00h，单行不超过 24h，审计保留。"""
+def test_stop_timer_splits_25_hours_across_local_days(db, client, monkeypatch):
+    """25 小时计时：按本地日期拆行，总工时仍是 25.00h，单行不超过 24h，审计保留。
+
+    时钟固定在本地 2026-06-15 12:00（起点为前一日 11:00），跨一次本地零点，
+    因此断言与本机实际运行时刻（例如 00:05 跑测试）无关。
+    """
+    fixed = _freeze_local_noon(monkeypatch)
     case_id = create_case(db)
     db.commit()
     started = time_entries.start_timer(db, StartTimerInput(
         case_id=case_id, node_title="TEST-ONLY 长时计时"))
     row = db.get(models.TimeEntry, started.id)
-    row.started_at = datetime.now(timezone.utc) - timedelta(hours=25)
+    row.started_at = fixed - timedelta(hours=25)
     db.commit()
 
     stopped = time_entries.stop_timer(db, StopTimerInput(
@@ -365,6 +382,9 @@ def test_stop_timer_splits_25_hours_across_local_days(db, client):
     assert all(r.started_at is not None and r.stopped_at is not None for r in rows)
     assert all(r.source == "timer" for r in rows)
     assert len({r.work_date for r in rows}) == 2
+    # 固定时钟下日期确定：前一日 11:00 → 次日 12:00，与运行时刻无关。
+    assert [r.work_date for r in rows] == [date(2026, 6, 14), date(2026, 6, 15)]
+    assert rows[0].stopped_at == rows[1].started_at
     assert time_entries.running_entry(db, case_id) is None
 
     audit_ops = db.execute(text(
@@ -399,14 +419,19 @@ def test_split_segments_use_local_midnight_and_cap_24h():
     assert all(seg[2] - seg[1] <= timedelta(hours=24) for seg in capped)
 
 
-def test_stop_timer_same_day_keeps_single_row(db, client):
-    """未跨日的计时仍只有一行：拆分逻辑不得改变既有单行口径。"""
+def test_stop_timer_same_day_keeps_single_row(db, client, monkeypatch):
+    """未跨日的计时仍只有一行：拆分逻辑不得改变既有单行口径。
+
+    时钟固定在本地 2026-06-15 12:00，起点为 11:44，无论本机实际时刻（如 00:05）
+    如何都不会跨日，因此行数与日期断言稳定。
+    """
+    fixed = _freeze_local_noon(monkeypatch)
     case_id = create_case(db)
     db.commit()
     started = time_entries.start_timer(db, StartTimerInput(
         case_id=case_id, node_title="TEST-ONLY 当日计时"))
     row = db.get(models.TimeEntry, started.id)
-    row.started_at = datetime.now(timezone.utc) - timedelta(minutes=16)
+    row.started_at = fixed - timedelta(minutes=16)
     db.commit()
     stopped = time_entries.stop_timer(db, StopTimerInput(
         case_id=case_id, entry_id=started.id))
@@ -416,6 +441,7 @@ def test_stop_timer_same_day_keeps_single_row(db, client):
         models.TimeEntry.removed_at.is_(None))).scalars().all()
     assert len(rows) == 1
     assert rows[0].hours == Decimal("0.50")
+    assert rows[0].work_date == date(2026, 6, 15)
 
 
 # --- 4. 备份维护门禁 ---------------------------------------------------------

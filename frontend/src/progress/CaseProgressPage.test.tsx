@@ -13,7 +13,8 @@ vi.mock('../api/endpoints', async () => {
     materialsApi: { ...actual.materialsApi, list: vi.fn() },
     progressApi: {
       ...actual.progressApi,
-      rules: vi.fn(), snapshot: vi.fn(), seqs: vi.fn(), link: vi.fn(), setActiveStage: vi.fn(),
+      rules: vi.fn(), snapshot: vi.fn(), seqs: vi.fn(), link: vi.fn(),
+      setActiveStage: vi.fn(), revertChange: vi.fn(), acceptChange: vi.fn(),
     },
   };
 });
@@ -171,5 +172,95 @@ describe('CaseProgressPage · 结案归档（树外按钮）', () => {
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '确认归档' }));
     await waitFor(() => expect(casesApi.archive).toHaveBeenLastCalledWith('case-1', 9));
     expect(await screen.findByText(/案件已归档（2026-11-20）/)).toBeTruthy();
+  });
+});
+
+describe('CaseProgressPage · 撤销栈、序号回退与状态恢复（TP-1.7）', () => {
+  beforeEach(() => {
+    vi.mocked(progressApi.setActiveStage).mockReset();
+    vi.mocked(progressApi.revertChange).mockReset();
+    vi.mocked(progressApi.acceptChange).mockReset();
+    vi.mocked(materialsApi.list).mockResolvedValue(
+      { items: [], offset: 0, limit: 200, total: 0 } as never);
+  });
+
+  it('记录 last_change_id 并在点击撤销后调用 revertChange 出栈', async () => {
+    const { executor, snapshot } = setup();
+    const verdict = snapshot.nodes.find((n) => n.title === '裁判')!;
+    const afterRes = executor.human({
+      type: 'set_active_stage', stage_id: verdict.id, expected_revision: verdict.revision,
+    });
+    if (!afterRes.ok) throw new Error('fixture failed');
+    const changeId = afterRes.snapshot.changes[afterRes.snapshot.changes.length - 1].id;
+    const apiAfter = { ...afterRes.snapshot, last_change_id: changeId };
+    vi.mocked(progressApi.setActiveStage).mockResolvedValueOnce(apiAfter as never);
+
+    const item = await screen.findByRole('treeitem', { name: /裁判/ });
+    fireEvent.contextMenu(item.querySelector('.node-btn') as HTMLElement, { clientX: 10, clientY: 10 });
+    fireEvent.click(screen.getByRole('menuitem', { name: '设为进行中' }));
+
+    const undoBtn = await screen.findByRole('button', { name: '撤销（1）' });
+    const revertedSnap = { ...snapshot, seq: afterRes.snapshot.seq + 1, last_change_id: null };
+    vi.mocked(progressApi.revertChange).mockResolvedValueOnce(revertedSnap as never);
+    fireEvent.click(undoBtn);
+
+    await waitFor(() => expect(progressApi.revertChange).toHaveBeenCalledWith('case-1', changeId));
+    await waitFor(() => expect(screen.queryByRole('button', { name: '撤销（1）' })).toBeNull());
+  });
+
+  it('撤销请求失败时保留撤销栈项并展示错误提示', async () => {
+    const { executor, snapshot } = setup();
+    const verdict = snapshot.nodes.find((n) => n.title === '裁判')!;
+    const afterRes = executor.human({
+      type: 'set_active_stage', stage_id: verdict.id, expected_revision: verdict.revision,
+    });
+    if (!afterRes.ok) throw new Error('fixture failed');
+    const changeId = afterRes.snapshot.changes[afterRes.snapshot.changes.length - 1].id;
+    vi.mocked(progressApi.setActiveStage).mockResolvedValueOnce(
+      { ...afterRes.snapshot, last_change_id: changeId } as never);
+
+    const item = await screen.findByRole('treeitem', { name: /裁判/ });
+    fireEvent.contextMenu(item.querySelector('.node-btn') as HTMLElement, { clientX: 10, clientY: 10 });
+    fireEvent.click(screen.getByRole('menuitem', { name: '设为进行中' }));
+
+    const undoBtn = await screen.findByRole('button', { name: '撤销（1）' });
+    const { ApiError } = await import('../api/client');
+    vi.mocked(progressApi.revertChange).mockRejectedValueOnce(
+      new ApiError(409, { code: 'conflict', message: '节点已被后续修改', details: {}, request_id: 'r-undo' }));
+    vi.mocked(progressApi.snapshot).mockResolvedValueOnce(afterRes.snapshot as never);
+
+    fireEvent.click(undoBtn);
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('节点已被后续修改'));
+    expect(screen.getByRole('button', { name: '撤销（1）' })).toBeTruthy();
+  });
+
+  it('写命令返回过期 seq 时忽略回退，保留当前高序号状态与撤销栈', async () => {
+    const { snapshot } = setup();
+    const staleSnap = { ...snapshot, seq: Math.max(0, snapshot.seq - 1), last_change_id: 'stale-c' };
+    vi.mocked(progressApi.setActiveStage).mockResolvedValueOnce(staleSnap as never);
+
+    const item = await screen.findByRole('treeitem', { name: /裁判/ });
+    fireEvent.contextMenu(item.querySelector('.node-btn') as HTMLElement, { clientX: 10, clientY: 10 });
+    fireEvent.click(screen.getByRole('menuitem', { name: '设为进行中' }));
+
+    await waitFor(() => expect(progressApi.setActiveStage).toHaveBeenCalled());
+    // 过期响应被忽略，不会入栈
+    expect(screen.queryByRole('button', { name: /撤销/ })).toBeNull();
+    // 庭审仍保持 fixture 中的进行中状态
+    const hearingItem = screen.getByRole('treeitem', { name: /庭审/ });
+    expect(hearingItem.textContent).toContain('进行中');
+  });
+
+  it('审核确认 Agent 修改后调用 acceptChange 并入审核撤销栈', async () => {
+    const { executor, snapshot } = setup();
+    const pendingChange = snapshot.pending_changes[0];
+    const acceptedRes = executor.human({ type: 'accept_change', change_id: pendingChange.id });
+    if (!acceptedRes.ok) throw new Error('accept fixture failed');
+    vi.mocked(progressApi.acceptChange).mockResolvedValueOnce(acceptedRes.snapshot as never);
+
+    const confirmBtn = await screen.findByRole('button', { name: '确认' });
+    fireEvent.click(confirmBtn);
+    await waitFor(() => expect(progressApi.acceptChange).toHaveBeenCalledWith('case-1', pendingChange.id));
+    await waitFor(() => expect(screen.getByRole('button', { name: '撤销（1）' })).toBeTruthy());
   });
 });

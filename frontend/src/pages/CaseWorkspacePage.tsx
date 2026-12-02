@@ -15,7 +15,7 @@ import type { CoverageMatrixFilter } from '../components/CoverageMatrix';
 import { MaterialDetail } from '../components/MaterialDetail';
 import { UploadPanel } from '../components/UploadPanel';
 import { AnalysisPanel, SearchPage } from '../components/SearchPanel';
-import { isModuleEnabled, useEnabledModules } from '../modules';
+import { isModuleEnabled, useEnabledModules, useModulesReady } from '../modules';
 import { Button, EmptyState, ErrorState, LoadingState, StatusText } from '../ui/primitives';
 import { formatTimestamp } from '../ui/time';
 import { palette, radius, spacing, fontStack } from '../ui/tokens';
@@ -86,11 +86,12 @@ function CaseWorkspace({ caseId }: { caseId: string }) {
     }
   }, [searchParams]);
   const enabledModules = useEnabledModules();
+  const modulesReady = useModulesReady();
   // notes 模块关闭时「分析」「标注复核」两个页签既不显示，也不能被 ?view= 直接
   // 打开：回落到材料页并把 URL 一起改掉，否则刷新后又回到禁用页。`?ref=` 指向
   // 检索页，与该回落无关，不会被误覆写。
   useEffect(() => {
-    if (isModuleEnabled(enabledModules, 'notes') || (tab !== 'analysis' && tab !== 'annotations')) {
+    if (!modulesReady || isModuleEnabled(enabledModules, 'notes') || (tab !== 'analysis' && tab !== 'annotations')) {
       return;
     }
     setTab('material');
@@ -99,7 +100,7 @@ function CaseWorkspace({ caseId }: { caseId: string }) {
       nextParams.set('view', 'material');
       return nextParams;
     }, { replace: true });
-  }, [enabledModules, tab, setSearchParams]);
+  }, [modulesReady, enabledModules, tab, setSearchParams]);
   const [overview, setOverview] = useState<CaseOverview | null>(null);
   const [overviewError, setOverviewError] = useState('');
   const [reloadOverview, setReloadOverview] = useState(0);
@@ -351,12 +352,22 @@ function CaseWorkspace({ caseId }: { caseId: string }) {
                 setFocus({ analysisId, versionId }); switchTab('analysis');
               }} /> : null}
           </div>
-          {tab === 'analysis' ? <AnalysisPanel caseId={caseId} focus={focus} archived={archived} onFocusConsumed={() => setFocus(null)} /> : null}
+          {tab === 'analysis' ? (
+            !modulesReady ? <LoadingState />
+              : isModuleEnabled(enabledModules, 'notes')
+                ? <AnalysisPanel caseId={caseId} focus={focus} archived={archived} onFocusConsumed={() => setFocus(null)} />
+                : null
+          ) : null}
           {tab === 'overview' ? (overviewError
             ? <ErrorState message={overviewError} onRetry={() => setReloadOverview((value) => value + 1)} />
             : overview ? <CaseOverviewPanel item={overview} archived={archived} onSaved={setOverview}
               onReload={() => setReloadOverview((value) => value + 1)} /> : <LoadingState />) : null}
-          {tab === 'annotations' ? <AnnotationPanel caseId={caseId} archived={archived} /> : null}
+          {tab === 'annotations' ? (
+            !modulesReady ? <LoadingState />
+              : isModuleEnabled(enabledModules, 'notes')
+                ? <AnnotationPanel caseId={caseId} archived={archived} />
+                : null
+          ) : null}
           {tab === 'material' ? <>
             {index ? <p className="muted workspace-coverage">索引覆盖 · {coverageLabel(index)}</p> : null}
             <CoverageMatrix

@@ -16,20 +16,23 @@ import os
 import subprocess
 import sys
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 import psycopg
 import pytest
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+from psycopg import sql
 from sqlalchemy import create_engine, text
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import Engine, make_url
 
 from legal_workbench.config import load_settings
 from legal_workbench.db import sqlalchemy_url
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
-DRILL_DB = "legal_workbench_claims_drill"
+DRILL_DB_PREFIX = "legal_workbench_claims_drill"
 CLAIM_OPERATIONS = {
     "claims.add_group", "claims.update_group", "claims.reorder_groups",
     "claims.remove_group", "claims.add_item", "claims.update_item",
@@ -38,12 +41,18 @@ CLAIM_OPERATIONS = {
 }
 
 
-def _urls():
-    settings = load_settings()
-    migrator = make_url(settings.migration_url).set(database=DRILL_DB)
-    app = make_url(settings.database_url).set(database=DRILL_DB)
-    return (migrator.render_as_string(hide_password=False),
-            app.render_as_string(hide_password=False))
+@dataclass
+class DrillDatabase:
+    """一次演练独占的临时库：随机库名、连接串，以及受跟踪的 engine 工厂。
+
+    随机库名让并发执行或上一次崩溃残留的演练互不干扰；`make_engine` 建出的
+    engine 由 fixture 统一 dispose，确保 DROP DATABASE 之前没有残留连接。
+    """
+
+    name: str
+    migrator_url: str
+    app_url: str
+    make_engine: Callable[[str], Engine]
 
 
 def _alembic(action: str, target: str, migrator_url: str, app_url: str) -> None:
@@ -74,23 +83,41 @@ def _audit_operations(engine) -> set[str]:
 
 
 @pytest.fixture
-def drill_db():
-    migrator_url, app_url = _urls()
-    admin = make_url(migrator_url).set(database="postgres").render_as_string(hide_password=False)
-    with psycopg.connect(admin, autocommit=True) as conn:
-        conn.execute(f'DROP DATABASE IF EXISTS "{DRILL_DB}" WITH (FORCE)')
-        conn.execute(f'CREATE DATABASE "{DRILL_DB}"')
-    yield migrator_url, app_url
-    with psycopg.connect(admin, autocommit=True) as conn:
-        conn.execute(f'DROP DATABASE IF EXISTS "{DRILL_DB}" WITH (FORCE)')
+def drill():
+    settings = load_settings()
+    name = f"{DRILL_DB_PREFIX}_{uuid.uuid4().hex[:8]}"
+    migrator_url = make_url(settings.migration_url).set(
+        database=name).render_as_string(hide_password=False)
+    app_url = make_url(settings.database_url).set(
+        database=name).render_as_string(hide_password=False)
+    admin = make_url(settings.migration_url).set(
+        database="postgres").render_as_string(hide_password=False)
+    engines: list[Engine] = []
+
+    def make_engine(url: str) -> Engine:
+        engine = create_engine(sqlalchemy_url(url), future=True)
+        engines.append(engine)
+        return engine
+
+    try:
+        with psycopg.connect(admin, autocommit=True) as conn:
+            conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+        yield DrillDatabase(name=name, migrator_url=migrator_url, app_url=app_url,
+                            make_engine=make_engine)
+    finally:
+        for engine in engines:
+            engine.dispose()
+        with psycopg.connect(admin, autocommit=True) as conn:
+            conn.execute(
+                sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name)))
 
 
-def test_upgrade_from_parent_adds_claims_and_downgrade_restores(drill_db):
-    migrator_url, app_url = drill_db
+def test_upgrade_from_parent_adds_claims_and_downgrade_restores(drill):
+    migrator_url, app_url = drill.migrator_url, drill.app_url
     parent = _parent_revision()
     _alembic("upgrade", parent, migrator_url, app_url)
 
-    engine = create_engine(sqlalchemy_url(migrator_url), future=True)
+    engine = drill.make_engine(migrator_url)
     parent_operations = _audit_operations(engine)
     assert "claims.add_item" not in parent_operations
     legacy_id = uuid.uuid4()
@@ -101,7 +128,7 @@ def test_upgrade_from_parent_adds_claims_and_downgrade_restores(drill_db):
     engine.dispose()
 
     _alembic("upgrade", "head", migrator_url, app_url)
-    engine = create_engine(sqlalchemy_url(migrator_url), future=True)
+    engine = drill.make_engine(migrator_url)
     with engine.begin() as conn:
         tables = set(conn.execute(text(
             "SELECT tablename FROM pg_tables WHERE schemaname='public'")).scalars().all())
@@ -163,7 +190,7 @@ def test_upgrade_from_parent_adds_claims_and_downgrade_restores(drill_db):
         conn.commit()
 
     _alembic("downgrade", parent, migrator_url, app_url)
-    engine = create_engine(sqlalchemy_url(migrator_url), future=True)
+    engine = drill.make_engine(migrator_url)
     with engine.begin() as conn:
         tables = set(conn.execute(text(
             "SELECT tablename FROM pg_tables WHERE schemaname='public'")).scalars().all())
@@ -181,12 +208,12 @@ def test_upgrade_from_parent_adds_claims_and_downgrade_restores(drill_db):
     engine.dispose()
 
 
-def test_downgrade_keeps_other_domains(drill_db):
+def test_downgrade_keeps_other_domains(drill):
     """0008 降级只删 claims 的 seq 行与审计，进度等其它领域不受影响。"""
-    migrator_url, app_url = drill_db
+    migrator_url, app_url = drill.migrator_url, drill.app_url
     parent = _parent_revision()
     _alembic("upgrade", "head", migrator_url, app_url)
-    engine = create_engine(sqlalchemy_url(migrator_url), future=True)
+    engine = drill.make_engine(migrator_url)
     case_id = uuid.uuid4()
     with engine.begin() as conn:
         conn.execute(text(
@@ -213,7 +240,7 @@ def test_downgrade_keeps_other_domains(drill_db):
     engine.dispose()
 
     _alembic("downgrade", parent, migrator_url, app_url)
-    engine = create_engine(sqlalchemy_url(migrator_url), future=True)
+    engine = drill.make_engine(migrator_url)
     with engine.begin() as conn:
         rows = conn.execute(text(
             "SELECT domain, seq FROM case_change_seq WHERE case_id = :id"),

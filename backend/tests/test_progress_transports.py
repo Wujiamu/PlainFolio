@@ -478,10 +478,11 @@ def test_revert_remove_yielding_sibling_in_progress_cascades(db):
     progress.set_active_stage(db, SetActiveStageInput(
         case_id=case_id, stage_id=hearing.id, expected_revision=hearing_now.revision),
         actor="human", entry="local-web")
-    # 新增裁判插到 position 0 → 庭审让位到 1，仍 in_progress
+    # 新增裁判插到 position 0 → 庭审让位到 2，仍 in_progress
     snap = progress.add_node(db, AddNodeInput(
         case_id=case_id, parent_id=program.id, kind="stage", title="裁判", position=0),
         actor="human", entry="local-web")
+    hearing_pos_before_revert = _node(snap, "庭审").position
     # 撤回删除庭前程序 → 庭前程序回 0 恢复 in_progress；庭审让位且被联动 completed
     snap = progress.revert_change(db, ChangeIdInput(case_id=case_id, change_id=remove_change.id),
                                   actor="human", entry="local-web")
@@ -493,6 +494,15 @@ def test_revert_remove_yielding_sibling_in_progress_cascades(db):
     revert_change = next(c for c in snap.changes if c.command == "revert_change")
     hearing_entries = [d for d in revert_change.diff if d.id == hearing.id]
     assert len(hearing_entries) >= 2  # 让位＋联动两条
+    # 审查 R5-1：二次撤回（撤回的撤回）合并同节点双 diff，正常还原庭审位置与进行中状态
+    snap2 = progress.revert_change(db, ChangeIdInput(case_id=case_id, change_id=revert_change.id),
+                                   actor="human", entry="local-web")
+    hearing_after = _node(snap2, "庭审")
+    assert hearing_after.position == hearing_pos_before_revert == 2
+    assert hearing_after.state == "in_progress"
+    assert _node(snap2, "庭前程序").removed_at is not None
+    active_after = [n for n in snap2.nodes if n.kind == "stage" and n.removed_at is None and n.state == "in_progress"]
+    assert len(active_after) == 1 and active_after[0].title == "庭审"
 
 
 def test_revert_revert_softdelete_with_child_refused(db):

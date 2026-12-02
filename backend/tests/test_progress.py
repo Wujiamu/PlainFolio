@@ -427,6 +427,26 @@ def test_agent_add_requires_request_key(db):
         case_id=case_id, kind="stage", title="无键"), actor="agent", entry="mcp")) == ErrorCode.INVALID_INPUT
 
 
+def test_agent_add_request_key_rejects_soft_deleted_node(db):
+    """审查 N8：request_key 幂等命中已软删节点时明确报 conflict，不复活也不新建。"""
+    case_id = create_case(db)
+    db.commit()
+    snap = _add(db, case_id, kind="program", title="一审")
+    program = _node(snap, "一审")
+    snap = progress.add_node(db, AddNodeInput(
+        case_id=case_id, parent_id=program.id, kind="work", title="证据整理", request_key="dup-del"),
+        actor="agent", entry="mcp")
+    work = _node(snap, "证据整理")
+    progress.remove_node(db, NodeRevisionInput(
+        case_id=case_id, node_id=work.id, expected_revision=work.revision),
+        actor="human", entry="local-web")
+    assert _codes(lambda: progress.add_node(db, AddNodeInput(
+        case_id=case_id, parent_id=program.id, kind="work", title="证据整理", request_key="dup-del"),
+        actor="agent", entry="mcp")) == ErrorCode.CONFLICT
+    final = progress.get_progress(db, case_id)
+    assert [n for n in final.nodes if n.request_key == "dup-del" and n.removed_at is None] == []
+
+
 # --- fragments --------------------------------------------------------------
 
 def test_insert_fragment_and_revert_whole(db):

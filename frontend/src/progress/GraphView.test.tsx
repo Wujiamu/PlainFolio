@@ -123,4 +123,24 @@ describe('GraphView · 节点交互', () => {
     fireEvent.doubleClick(nodeEl);
     expect(onEditRequest).toHaveBeenCalledWith(expect.objectContaining({ title: '裁判' }));
   }, 25000);
+
+  it('右键菜单支持建立关系与关联材料（R3-4）', async () => {
+    const executor = buildLitigationFixture();
+    const onRelationRequest = vi.fn();
+    const onLinkRequest = vi.fn();
+    render(<GraphView snapshot={executor.getSnapshot()} rules={defaultRules}
+      selectedId={null} onSelect={() => {}}
+      onCommand={vi.fn()} onEditRequest={vi.fn()}
+      onMoveRequest={vi.fn()} onAddRequest={vi.fn()}
+      onRelationRequest={onRelationRequest} onLinkRequest={onLinkRequest} />);
+    await waitFor(() => { expect(screen.getByText('裁判')).toBeTruthy(); }, { timeout: 8000 });
+    const nodeEl = [...document.querySelectorAll('.react-flow__node')].find((n) => n.textContent!.includes('裁判'))!;
+    fireEvent.contextMenu(nodeEl, { clientX: 60, clientY: 60 });
+    fireEvent.click(screen.getByRole('menuitem', { name: '建立关系…' }));
+    expect(onRelationRequest).toHaveBeenCalledWith(expect.objectContaining({ title: '裁判' }));
+
+    fireEvent.contextMenu(nodeEl, { clientX: 60, clientY: 60 });
+    fireEvent.click(screen.getByRole('menuitem', { name: '关联材料…' }));
+    expect(onLinkRequest).toHaveBeenCalledWith(expect.objectContaining({ title: '裁判' }));
+  }, 25000);
 });

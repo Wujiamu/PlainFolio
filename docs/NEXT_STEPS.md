@@ -81,18 +81,12 @@ V0.1 交付后的历史限制与持续跟踪事项如下，避免把未验证的
 
 ### 其他技术债与增量
 
+> **Wave 1 已于 2026-12-02 清理 8 项技术债**（工时拆分时钟依赖、迁移演练库随机化隔离、N7 批量逐条审计核实、N8 软删幂等冲突语义、`CaseProgressPage` 页面级回归、R3-4 `GraphView` 右键菜单补齐、悬空节点关联回归、R5-1 同节点双 diff 二次撤回，并新增 `scripts/generate_backup_schedule.py` 定时备份模板生成器）；余下涉及数据库迁移 `0010` 的 2 项转入 Wave 3A：
+
 | 事项 | 位置/影响 | 建议处理时机 |
 |---|---|---|
-| 工时拆分用例依赖本机时钟（2026-11-25 发现） | `tests/test_archive_race_and_time_split.py` 与 `tests/test_case_archive_time.py` 三例用 `now - 16min` / `now - 25h` 造数据，却断言固定的行数与工时：本地时间 00:00–00:15 时「同日」用例必然拆成两行，01:00 前「25 小时」用例会拆成三行。与业务逻辑无关（`TZ=UTC` 重跑全部通过），只在深夜跑全量时出现 | 低优先；把「当前时间」注入服务函数，或让用例先把时钟固定在当天 12:00 再断言 |
-| 迁移演练用例偶发建库冲突（2026-11-25 观察） | 全量连跑时 `test_claims_migration.py::test_downgrade_keeps_other_domains` 与 `test_progress_migration.py::test_upgrade_from_0004_backfills_and_preserves_legacy` 曾各报 1 次 `psycopg` 错误（`DROP/CREATE DATABASE` 演练库），随后连续 3 次全量与定向重跑均通过。与本轮 Agent 门禁改动无关（不涉及建库）；疑为前一轮 session 清理与下一轮建库在 `WITH (FORCE)` 上重叠 | 低优先；如反复出现，给演练库加建库重试或每次运行换随机库名 |
-| 期限并入进度节点 | 现期限在案件 JSONB（K15）；节点已带日期字段 | 进度 P2–P4 稳定后做增量迁移，避免与刚验收的期限功能同时改两处 |
-| 补审计 `case.schedule` | `cases.update_schedule` 目前未记审计事件 | P2 改 cases.py 时顺手补（闭集操作名需同步迁移） |
-| accept_all 批量审计增强（复核 N7） | `progress.accept_all` 审计 target_id 只记第一条；每条变更有 reviewed_at 可逐条追溯，可追查性基本满足 | 低优先；如需批量追溯增强，为每条确认各记一行审计或 details 列集合 |
-| request_key 幂等命中已软删节点（复核 N8） | `progress.add_node` 幂等查询命中已软删节点直接返回快照，不复活也不新建，Agent 可能误判成功 | 低优先；命中已软删时明确返回该节点已删除状态，或与复核语义协调允许复活/新建 |
-| CaseProgressPage 页面级组件测试 | 复核指出 ownChange 归属/undoAsync 出栈/seq 回退/loadError 清除无页面级回归，现有单元覆盖＋实机兜底 | 低优先；如需自动化页面级组件测试另排 |
-| 图形视图菜单接关系/关联/恢复（复核 R3-4） | GraphView 右键菜单未接 onRelationRequest/onLinkRequest/onRestoreRequest，属大纲专属入口；计划未强制图形视图对等 | 低优先；如需图形视图对等管理关系/关联/恢复另排 |
-| 一致性检查关联悬空节点分支回归 | `_check_progress` 的 progress_link_dangling_node 有实现但无独立回归（现仅关系端点故障有测试） | 低优先；补一项关联节点软删后一致性报出的回归 |
-| 让位＋联动同节点两条 diff 的二次撤回（复核 R5-1） | 撤回删除恢复阶段时另一同级既让位又被 K3 联动，reverse_diff 含同节点两条；「撤回的撤回」整体 CAS 核对第一条 after_rev 不符→安全拒绝（整笔原子、数据不变，符合不做半截撤回口径） | 低优先；当前安全拒绝可接受。如需支持该组合二次撤回，整体核对按节点聚合取最大 after_rev 或合并同节点多条 diff 为净变化 |
+| 期限并入进度节点 | 现期限在案件 JSONB（K15）；节点已带日期字段 | 已纳入 `v0.1.1` Wave 3A（`TP-3.1`，迁移 `0010`） |
+| 补审计 `case.schedule` | `cases.update_schedule` 目前未记审计事件 | 已纳入 `v0.1.1` Wave 3A（`TP-3.0`/`TP-3.1`，迁移 `0010` 同步扩充审计闭集） |
 
 ## 变更与接续
 

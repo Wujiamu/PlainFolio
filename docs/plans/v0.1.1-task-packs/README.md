@@ -51,16 +51,16 @@
 
 | 包号 | 名称 | 推荐执行器 | 前置依赖 | 预计文件数 | 状态 |
 |---|---|---|---|---|---|
-| `TP-1.1` | 消除工时拆分测试时钟依赖 | Hermes | 无 | 2 | 待派发 |
-| `TP-1.2` | 消除迁移演练库并发/残留建库冲突 | Hermes | 无 | 2–3 | 待派发 |
-| `TP-1.3` | 补齐 `progress_link_dangling_node` 一致性回归 | Hermes | 无 | 1 | 待派发 |
-| `TP-1.4` | `progress.add_node` 幂等命中已软删节点语义（N8） | Executor | 无 | 2–3 | 待派发 |
-| `TP-1.5` | `progress.accept_all` 批量逐条审计增强（N7） | Executor | 无 | 2–3 | 待派发 |
-| `TP-1.6` | 修复模块开关挂载前多余 `/analyses` 404 请求 | Hermes | 无 | 2 | 待派发 |
-| `TP-1.7` | 补充 `CaseProgressPage` 页面级交互回归测试 | Hermes | `TP-1.6` | 1 | 待派发 |
-| `TP-1.8` | `GraphView` 右键菜单补齐关系/关联/恢复入口（R3-4） | Hermes | 无 | 2 | 待派发 |
-| `TP-1.9` | 同节点双 diff 组合二次撤回兼容（R5-1） | Executor | 无 | 2 | 待派发 |
-| `TP-1.10` | 定时备份与恢复演练调度模板生成脚本 | Hermes | 无 | 2 | 待派发 |
+| `TP-1.1` | 消除工时拆分测试时钟依赖 | Hermes | 无 | 2 | 已合入（Hermes） |
+| `TP-1.2` | 消除迁移演练库并发/残留建库冲突 | Hermes | 无 | 2–3 | 已合入（Hermes） |
+| `TP-1.3` | 补齐 `progress_link_dangling_node` 一致性回归 | Hermes | 无 | 1 | 已合入（Hermes） |
+| `TP-1.4` | `progress.add_node` 幂等命中已软删节点语义（N8） | Executor | 无 | 2–3 | 已合入（Executor） |
+| `TP-1.5` | `progress.accept_all` 批量逐条审计增强（N7） | Executor | 无 | 2–3 | 已合入（Executor 核实已具备） |
+| `TP-1.6` | 修复模块开关挂载前多余 `/analyses` 404 请求 | Hermes | 无 | 2 | 已合入（Executor） |
+| `TP-1.7` | 补充 `CaseProgressPage` 页面级交互回归测试 | Hermes | `TP-1.6` | 1 | 已合入（Executor） |
+| `TP-1.8` | `GraphView` 右键菜单补齐关系/关联/恢复入口（R3-4） | Hermes | 无 | 2 | 已合入（Executor） |
+| `TP-1.9` | 同节点双 diff 组合二次撤回兼容（R5-1） | Executor | 无 | 2 | 已合入（Executor） |
+| `TP-1.10` | 定时备份与恢复演练调度模板生成脚本 | Hermes | 无 | 2 | 已合入（Hermes） |
 
 ### Wave 2：零迁移高价值增量与横向视图（零迁移 · 18 包）
 

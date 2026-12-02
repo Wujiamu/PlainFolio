@@ -144,7 +144,7 @@ function FitWhenReady({ layoutKey, model, container }: {
   return null;
 }
 
-export function GraphView({ snapshot, rules, selectedId, readOnly = false, onSelect, collapsedIds = new Set(), onToggleCollapse, onCommand, onEditRequest, onMoveRequest, onAddRequest }: {
+export function GraphView({ snapshot, rules, selectedId, readOnly = false, onSelect, collapsedIds = new Set(), onToggleCollapse, onCommand, onEditRequest, onMoveRequest, onAddRequest, onRelationRequest, onLinkRequest, onRestoreRequest }: {
   snapshot: ProgressSnapshot;
   rules: ProgressRules;
   selectedId: string | null;
@@ -156,6 +156,9 @@ export function GraphView({ snapshot, rules, selectedId, readOnly = false, onSel
   onEditRequest?: (node: ProgressNode) => void;
   onMoveRequest?: (node: ProgressNode) => void;
   onAddRequest?: (parentId: string | null, kind: string) => void;
+  onRelationRequest?: (node: ProgressNode) => void;
+  onLinkRequest?: (node: ProgressNode) => void;
+  onRestoreRequest?: (node: ProgressNode) => void;
 }) {
   const model = useMemo(() => buildGraphModel(snapshot, rules, collapsedIds), [snapshot, rules, collapsedIds]);
   const [laid, setLaid] = useState<GraphModel | null>(null);
@@ -254,6 +257,11 @@ export function GraphView({ snapshot, rules, selectedId, readOnly = false, onSel
               onSetActive: () => run({ type: 'set_active_stage', stage_id: menuNode.id, expected_revision: menuNode.revision }),
               onEdit: () => onEditRequest?.(menuNode),
               onMove: () => onMoveRequest?.(menuNode),
+              onAddRelation: onRelationRequest ? () => onRelationRequest(menuNode) : undefined,
+              onLinkMaterial: onLinkRequest ? () => onLinkRequest(menuNode) : undefined,
+              onRestore: onRestoreRequest ? () => onRestoreRequest(menuNode) : undefined,
+              removed: menuNode.removed_at !== null,
+              readOnly,
               onToggle: () => onToggleCollapse?.(menuNode.id),
               onRemove: () => run({ type: 'remove_node', node_id: menuNode.id, expected_revision: menuNode.revision }),
             })}

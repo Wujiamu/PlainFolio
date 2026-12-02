@@ -13,7 +13,9 @@ vi.mock('../api/endpoints', async () => {
   const actual = await vi.importActual<typeof import('../api/endpoints')>('../api/endpoints');
   return {
     ...actual,
+    analysisApi: { ...actual.analysisApi, list: vi.fn() },
     materialsApi: { ...actual.materialsApi, list: vi.fn() },
+    modulesApi: { ...actual.modulesApi, list: vi.fn() },
     searchApi: { ...actual.searchApi, indexStatus: vi.fn() },
   };
 });
@@ -24,8 +26,9 @@ vi.mock('react-router', async () => {
   return { ...actual, useParams: () => ({ caseId: 'case-1' }) };
 });
 
-import { materialsApi, searchApi } from '../api/endpoints';
+import { analysisApi, materialsApi, modulesApi, searchApi } from '../api/endpoints';
 import type { MaterialSummary } from '../api/endpoints';
+import { EnabledModulesProvider } from '../modules';
 import { MemoryRouter } from 'react-router';
 import { CaseWorkspacePage } from './CaseWorkspacePage';
 
@@ -172,5 +175,25 @@ describe('来源链接直达', () => {
     await waitFor(() => {
       expect(screen.getByPlaceholderText(/HT-001/)).toBeTruthy();
     });
+  });
+
+  it('notes 模块未启用时直访 ?view=analysis 不触发 /analyses 404 请求并自动回落材料页', async () => {
+    const analysisList = vi.mocked(analysisApi.list);
+    analysisList.mockClear();
+    list.mockImplementation((_case, params) => page(params.offset, params.limit, params.category));
+    indexStatus.mockResolvedValue({ complete: TOTAL, partial: 0, failed: 0, pending: 0, unsupported: 0 });
+    vi.mocked(modulesApi.list).mockResolvedValueOnce({
+      enabled_modules: ['core', 'evidence'],
+      all_modules: ['core', 'notes', 'evidence', 'graph', 'claims', 'progress', 'time'],
+    });
+    render(
+      <MemoryRouter initialEntries={['/cases/case-1?view=analysis']}>
+        <EnabledModulesProvider>
+          <CaseWorkspacePage />
+        </EnabledModulesProvider>
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(screen.getByText('虚构材料1.txt')).toBeTruthy());
+    expect(analysisList).not.toHaveBeenCalled();
   });
 });

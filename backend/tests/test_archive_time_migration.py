@@ -11,26 +11,35 @@ import os
 import subprocess
 import sys
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 import psycopg
 import pytest
+from psycopg import sql
 from sqlalchemy import create_engine, text
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import Engine, make_url
 
 from legal_workbench.config import load_settings
 from legal_workbench.db import sqlalchemy_url
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
-DRILL_DB = "legal_workbench_archive_drill"
+DRILL_DB_PREFIX = "legal_workbench_archive_drill"
 
 
-def _urls():
-    settings = load_settings()
-    migrator = make_url(settings.migration_url).set(database=DRILL_DB)
-    app = make_url(settings.database_url).set(database=DRILL_DB)
-    return (migrator.render_as_string(hide_password=False),
-            app.render_as_string(hide_password=False))
+@dataclass
+class DrillDatabase:
+    """一次演练独占的临时库：随机库名、连接串，以及受跟踪的 engine 工厂。
+
+    随机库名让并发执行或上一次崩溃残留的演练互不干扰；`make_engine` 建出的
+    engine 由 fixture 统一 dispose，确保 DROP DATABASE 之前没有残留连接。
+    """
+
+    name: str
+    migrator_url: str
+    app_url: str
+    make_engine: Callable[[str], Engine]
 
 
 def _alembic(action: str, target: str, migrator_url: str, app_url: str) -> None:
@@ -43,15 +52,33 @@ def _alembic(action: str, target: str, migrator_url: str, app_url: str) -> None:
 
 
 @pytest.fixture
-def drill_db():
-    migrator_url, app_url = _urls()
-    admin = make_url(migrator_url).set(database="postgres").render_as_string(hide_password=False)
-    with psycopg.connect(admin, autocommit=True) as conn:
-        conn.execute(f'DROP DATABASE IF EXISTS "{DRILL_DB}" WITH (FORCE)')
-        conn.execute(f'CREATE DATABASE "{DRILL_DB}"')
-    yield migrator_url, app_url
-    with psycopg.connect(admin, autocommit=True) as conn:
-        conn.execute(f'DROP DATABASE IF EXISTS "{DRILL_DB}" WITH (FORCE)')
+def drill():
+    settings = load_settings()
+    name = f"{DRILL_DB_PREFIX}_{uuid.uuid4().hex[:8]}"
+    migrator_url = make_url(settings.migration_url).set(
+        database=name).render_as_string(hide_password=False)
+    app_url = make_url(settings.database_url).set(
+        database=name).render_as_string(hide_password=False)
+    admin = make_url(settings.migration_url).set(
+        database="postgres").render_as_string(hide_password=False)
+    engines: list[Engine] = []
+
+    def make_engine(url: str) -> Engine:
+        engine = create_engine(sqlalchemy_url(url), future=True)
+        engines.append(engine)
+        return engine
+
+    try:
+        with psycopg.connect(admin, autocommit=True) as conn:
+            conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+        yield DrillDatabase(name=name, migrator_url=migrator_url, app_url=app_url,
+                            make_engine=make_engine)
+    finally:
+        for engine in engines:
+            engine.dispose()
+        with psycopg.connect(admin, autocommit=True) as conn:
+            conn.execute(
+                sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name)))
 
 
 def _columns(conn, table: str) -> set[str]:
@@ -65,12 +92,12 @@ def _tables(conn) -> set[str]:
         "SELECT tablename FROM pg_tables WHERE schemaname='public'")).scalars().all())
 
 
-def test_upgrade_0005_to_head_and_back(drill_db):
-    migrator_url, app_url = drill_db
+def test_upgrade_0005_to_head_and_back(drill):
+    migrator_url, app_url = drill.migrator_url, drill.app_url
     _alembic("upgrade", "0005_case_progress", migrator_url, app_url)
     legacy_id = uuid.uuid4()
     node_id = uuid.uuid4()
-    engine = create_engine(sqlalchemy_url(app_url), future=True)
+    engine = drill.make_engine(app_url)
     with engine.begin() as conn:
         assert "archived_at" not in _columns(conn, "cases")
         assert "time_entries" not in _tables(conn)

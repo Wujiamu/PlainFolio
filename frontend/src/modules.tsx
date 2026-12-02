@@ -40,9 +40,14 @@ export function isModuleEnabled(
 }
 
 const EnabledModulesContext = createContext<readonly ModuleName[]>(ALL_MODULES);
+const ModulesReadyContext = createContext<boolean>(true);
 
 export function useEnabledModules(): readonly ModuleName[] {
   return useContext(EnabledModulesContext);
+}
+
+export function useModulesReady(): boolean {
+  return useContext(ModulesReadyContext);
 }
 
 export function EnabledModulesProvider({
@@ -53,6 +58,7 @@ export function EnabledModulesProvider({
   initial?: readonly ModuleName[];
 }) {
   const [enabled, setEnabled] = useState<readonly ModuleName[]>(initial ?? ALL_MODULES);
+  const [ready, setReady] = useState<boolean>(initial !== undefined);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -66,14 +72,19 @@ export function EnabledModulesProvider({
       })
       .catch(() => {
         /* 旧后端没有该接口、请求被中止或单测未 mock：保持全部启用。 */
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setReady(true);
       });
     return () => controller.abort();
   }, []);
 
   return (
-    <EnabledModulesContext.Provider value={enabled}>
-      {children}
-    </EnabledModulesContext.Provider>
+    <ModulesReadyContext.Provider value={ready}>
+      <EnabledModulesContext.Provider value={enabled}>
+        {children}
+      </EnabledModulesContext.Provider>
+    </ModulesReadyContext.Provider>
   );
 }
 
