@@ -39,9 +39,13 @@ function mapLabels(api: ApiWorkspace): GraphSnapshot['labels'] {
 }
 
 function mapChange(change: ApiWorkspace['changes'][number], domain: 'graph' | 'evidence'): GraphChange {
+  const sourceKind = 'source_kind' in change && change.source_kind
+    ? change.source_kind
+    : (change.actor === 'agent' ? 'agent' : 'human');
   return {
     id: change.id, case_id: change.case_id, domain, seq: change.seq,
     command: change.command, actor: change.actor as GraphChange['actor'],
+    source_kind: sourceKind,
     entry: change.entry as GraphChange['entry'],
     diff: change.diff.map((entry): ChangeDiffEntry => ({
       target: entry.target, id: entry.id, before: entry.before, after: entry.after,

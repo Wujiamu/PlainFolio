@@ -657,6 +657,113 @@
         }
       }
     },
+    "/api/v1/dashboard/workload": {
+      "get": {
+        "operationId": "dashboard_workload",
+        "parameters": [
+          {
+            "name": "month",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 7,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Month"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkloadProjectionOutput-Output"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/cases/{case_id}": {
       "get": {
         "operationId": "get_case",
@@ -14411,6 +14518,614 @@
         }
       }
     },
+    "/api/v1/cases/{case_id}/graphs/assist/material-impact": {
+      "get": {
+        "operationId": "graph_material_impact",
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "material_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Material Id"
+            }
+          },
+          {
+            "name": "evidence_item_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Evidence Item Id"
+            }
+          },
+          {
+            "name": "graph_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Graph Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MaterialImpactOutput"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cases/{case_id}/graphs/assist/topology-audit": {
+      "get": {
+        "operationId": "graph_topology_audit",
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "graph_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Graph Id"
+            }
+          },
+          {
+            "name": "large_fund_cents",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "default": 10000000,
+              "minimum": 0,
+              "title": "Large Fund Cents",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TopologyAuditOutput"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/graph/templates": {
+      "get": {
+        "operationId": "graph_templates",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GraphTemplateListOutput-Output"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cases/{case_id}/graphs/fund-flows": {
+      "get": {
+        "operationId": "graph_fund_flows",
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "graph_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Graph Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FundFlowAnalysisOutput-Output"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cases/{case_id}/graphs/{graph_id}/apply-template": {
+      "post": {
+        "operationId": "graph_apply_template",
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "graph_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GraphWorkspace-Output"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplyGraphTemplateInput"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/cases/{case_id}/graphs/assist/entity-candidates": {
       "get": {
         "operationId": "graph_entity_candidates",
@@ -19014,6 +19729,47 @@
           "created_at"
         ],
         "title": "AnnotationOutput",
+        "type": "object"
+      },
+      "ApplyGraphTemplateInput": {
+        "additionalProperties": false,
+        "properties": {
+          "case_id": {
+            "format": "uuid",
+            "title": "Case Id",
+            "type": "string"
+          },
+          "graph_id": {
+            "format": "uuid",
+            "title": "Graph Id",
+            "type": "string"
+          },
+          "template_key": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Template Key",
+            "type": "string"
+          },
+          "request_key": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Request Key"
+          }
+        },
+        "required": [
+          "case_id",
+          "graph_id",
+          "template_key"
+        ],
+        "title": "ApplyGraphTemplateInput",
         "type": "object"
       },
       "ArchiveCaseInput": {
@@ -24662,6 +25418,215 @@
         "title": "FileVersionSummary",
         "type": "object"
       },
+      "FundFlowAnalysisOutput-Input": {
+        "additionalProperties": false,
+        "properties": {
+          "currencies": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FundFlowCurrencyBucket"
+            },
+            "title": "Currencies",
+            "type": "object"
+          },
+          "total_included_edges": {
+            "title": "Total Included Edges",
+            "type": "integer"
+          },
+          "entity_names": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Entity Names",
+            "type": "object"
+          }
+        },
+        "required": [
+          "currencies",
+          "total_included_edges",
+          "entity_names"
+        ],
+        "title": "FundFlowAnalysisOutput",
+        "type": "object"
+      },
+      "FundFlowAnalysisOutput-Output": {
+        "additionalProperties": false,
+        "properties": {
+          "currencies": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FundFlowCurrencyBucket"
+            },
+            "title": "Currencies",
+            "type": "object"
+          },
+          "total_included_edges": {
+            "title": "Total Included Edges",
+            "type": "integer"
+          },
+          "entity_names": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Entity Names",
+            "type": "object"
+          }
+        },
+        "required": [
+          "currencies",
+          "total_included_edges",
+          "entity_names"
+        ],
+        "title": "FundFlowAnalysisOutput",
+        "type": "object"
+      },
+      "FundFlowCurrencyBucket": {
+        "additionalProperties": false,
+        "properties": {
+          "flows": {
+            "items": {
+              "$ref": "#/components/schemas/FundFlowEdgeSummary"
+            },
+            "title": "Flows",
+            "type": "array"
+          },
+          "entity_balances": {
+            "items": {
+              "$ref": "#/components/schemas/FundFlowEntityBalance"
+            },
+            "title": "Entity Balances",
+            "type": "array"
+          },
+          "cycles": {
+            "items": {
+              "$ref": "#/components/schemas/FundFlowCycle"
+            },
+            "title": "Cycles",
+            "type": "array"
+          },
+          "unpriced_edge_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unpriced Edge Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "flows",
+          "entity_balances",
+          "cycles",
+          "unpriced_edge_ids"
+        ],
+        "title": "FundFlowCurrencyBucket",
+        "type": "object"
+      },
+      "FundFlowCycle": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Path",
+            "type": "array"
+          },
+          "min_edge_cents": {
+            "title": "Min Edge Cents",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "min_edge_cents"
+        ],
+        "title": "FundFlowCycle",
+        "type": "object"
+      },
+      "FundFlowEdgeSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "from_id": {
+            "title": "From Id",
+            "type": "string"
+          },
+          "to_id": {
+            "title": "To Id",
+            "type": "string"
+          },
+          "total_cents": {
+            "title": "Total Cents",
+            "type": "integer"
+          },
+          "edge_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Edge Ids",
+            "type": "array"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "from_id",
+          "to_id",
+          "total_cents",
+          "edge_ids",
+          "count"
+        ],
+        "title": "FundFlowEdgeSummary",
+        "type": "object"
+      },
+      "FundFlowEntityBalance": {
+        "additionalProperties": false,
+        "properties": {
+          "entity_id": {
+            "title": "Entity Id",
+            "type": "string"
+          },
+          "inflow_cents": {
+            "title": "Inflow Cents",
+            "type": "integer"
+          },
+          "outflow_cents": {
+            "title": "Outflow Cents",
+            "type": "integer"
+          },
+          "net_cents": {
+            "title": "Net Cents",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "entity_id",
+          "inflow_cents",
+          "outflow_cents",
+          "net_cents"
+        ],
+        "title": "FundFlowEntityBalance",
+        "type": "object"
+      },
+      "FundFlowQuery": {
+        "additionalProperties": false,
+        "properties": {
+          "graph_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Graph Id"
+          }
+        },
+        "title": "FundFlowQuery",
+        "type": "object"
+      },
       "GetAnalysisInput": {
         "additionalProperties": false,
         "properties": {
@@ -25188,6 +26153,16 @@
               "agent"
             ],
             "title": "Actor",
+            "type": "string"
+          },
+          "source_kind": {
+            "default": "human",
+            "enum": [
+              "human",
+              "program",
+              "agent"
+            ],
+            "title": "Source Kind",
             "type": "string"
           },
           "entry": {
@@ -25740,6 +26715,149 @@
         "description": "GET /graph/rules takes no input; placeholder for the protocol generator.",
         "properties": {},
         "title": "GraphRulesQuery",
+        "type": "object"
+      },
+      "GraphTemplateEntityOut": {
+        "additionalProperties": false,
+        "properties": {
+          "temp_id": {
+            "title": "Temp Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "temp_id",
+          "name",
+          "kind",
+          "role"
+        ],
+        "title": "GraphTemplateEntityOut",
+        "type": "object"
+      },
+      "GraphTemplateListOutput-Input": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/GraphTemplateOut"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "GraphTemplateListOutput",
+        "type": "object"
+      },
+      "GraphTemplateListOutput-Output": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/GraphTemplateOut"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "GraphTemplateListOutput",
+        "type": "object"
+      },
+      "GraphTemplateOut": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "entities": {
+            "items": {
+              "$ref": "#/components/schemas/GraphTemplateEntityOut"
+            },
+            "title": "Entities",
+            "type": "array"
+          },
+          "relations": {
+            "items": {
+              "$ref": "#/components/schemas/GraphTemplateRelationOut"
+            },
+            "title": "Relations",
+            "type": "array"
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "description",
+          "entities",
+          "relations"
+        ],
+        "title": "GraphTemplateOut",
+        "type": "object"
+      },
+      "GraphTemplateRelationOut": {
+        "additionalProperties": false,
+        "properties": {
+          "from_temp_id": {
+            "title": "From Temp Id",
+            "type": "string"
+          },
+          "to_temp_id": {
+            "title": "To Temp Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "credibility": {
+            "title": "Credibility",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from_temp_id",
+          "to_temp_id",
+          "kind",
+          "label",
+          "credibility"
+        ],
+        "title": "GraphTemplateRelationOut",
+        "type": "object"
+      },
+      "GraphTemplatesQuery": {
+        "additionalProperties": false,
+        "properties": {},
+        "title": "GraphTemplatesQuery",
         "type": "object"
       },
       "GraphWorkspace-Input": {
@@ -27525,6 +28643,154 @@
           "match_terms"
         ],
         "title": "MatchedEntity",
+        "type": "object"
+      },
+      "MaterialImpactEdge": {
+        "additionalProperties": false,
+        "properties": {
+          "relation_id": {
+            "format": "uuid",
+            "title": "Relation Id",
+            "type": "string"
+          },
+          "from_entity_id": {
+            "format": "uuid",
+            "title": "From Entity Id",
+            "type": "string"
+          },
+          "to_entity_id": {
+            "format": "uuid",
+            "title": "To Entity Id",
+            "type": "string"
+          },
+          "from_name": {
+            "title": "From Name",
+            "type": "string"
+          },
+          "to_name": {
+            "title": "To Name",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "credibility": {
+            "title": "Credibility",
+            "type": "string"
+          },
+          "dependency": {
+            "enum": [
+              "sole",
+              "corroborated"
+            ],
+            "title": "Dependency",
+            "type": "string"
+          },
+          "other_source_count": {
+            "title": "Other Source Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "relation_id",
+          "from_entity_id",
+          "to_entity_id",
+          "from_name",
+          "to_name",
+          "kind",
+          "label",
+          "credibility",
+          "dependency",
+          "other_source_count"
+        ],
+        "title": "MaterialImpactEdge",
+        "type": "object"
+      },
+      "MaterialImpactOutput": {
+        "additionalProperties": false,
+        "properties": {
+          "target_material_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Target Material Ids",
+            "type": "array"
+          },
+          "sole_count": {
+            "title": "Sole Count",
+            "type": "integer"
+          },
+          "corroborated_count": {
+            "title": "Corroborated Count",
+            "type": "integer"
+          },
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/MaterialImpactEdge"
+            },
+            "title": "Edges",
+            "type": "array"
+          }
+        },
+        "required": [
+          "target_material_ids",
+          "sole_count",
+          "corroborated_count",
+          "edges"
+        ],
+        "title": "MaterialImpactOutput",
+        "type": "object"
+      },
+      "MaterialImpactQuery": {
+        "additionalProperties": false,
+        "properties": {
+          "material_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Material Id"
+          },
+          "evidence_item_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence Item Id"
+          },
+          "graph_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Graph Id"
+          }
+        },
+        "title": "MaterialImpactQuery",
         "type": "object"
       },
       "MaterialSummary": {
@@ -31950,6 +33216,109 @@
         "title": "TimeSummaryRow",
         "type": "object"
       },
+      "TopologyAuditOutput": {
+        "additionalProperties": false,
+        "properties": {
+          "large_fund_cents": {
+            "title": "Large Fund Cents",
+            "type": "integer"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/TopologyFindingOut"
+            },
+            "title": "Findings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "large_fund_cents",
+          "findings"
+        ],
+        "title": "TopologyAuditOutput",
+        "type": "object"
+      },
+      "TopologyAuditQuery": {
+        "additionalProperties": false,
+        "properties": {
+          "graph_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Graph Id"
+          },
+          "large_fund_cents": {
+            "default": 10000000,
+            "minimum": 0,
+            "title": "Large Fund Cents",
+            "type": "integer"
+          }
+        },
+        "title": "TopologyAuditQuery",
+        "type": "object"
+      },
+      "TopologyFindingOut": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "high",
+              "medium",
+              "info"
+            ],
+            "title": "Severity",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "entity_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Entity Ids",
+            "type": "array"
+          },
+          "relation_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Relation Ids",
+            "type": "array"
+          },
+          "suggestion": {
+            "title": "Suggestion",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "severity",
+          "title",
+          "detail",
+          "entity_ids",
+          "relation_ids",
+          "suggestion"
+        ],
+        "title": "TopologyFindingOut",
+        "type": "object"
+      },
       "UnlinkInput": {
         "additionalProperties": false,
         "properties": {
@@ -32486,6 +33855,201 @@
           "title"
         ],
         "title": "UpsertGroupInput",
+        "type": "object"
+      },
+      "WorkloadCalendarDay": {
+        "additionalProperties": false,
+        "properties": {
+          "date": {
+            "title": "Date",
+            "type": "string"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "crowded": {
+            "title": "Crowded",
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WorkloadCalendarItem"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "date",
+          "count",
+          "crowded",
+          "items"
+        ],
+        "title": "WorkloadCalendarDay",
+        "type": "object"
+      },
+      "WorkloadCalendarItem": {
+        "additionalProperties": false,
+        "properties": {
+          "case_id": {
+            "title": "Case Id",
+            "type": "string"
+          },
+          "case_title": {
+            "title": "Case Title",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "case_id",
+          "case_title",
+          "label"
+        ],
+        "title": "WorkloadCalendarItem",
+        "type": "object"
+      },
+      "WorkloadCaseRow": {
+        "additionalProperties": false,
+        "properties": {
+          "case_id": {
+            "title": "Case Id",
+            "type": "string"
+          },
+          "case_title": {
+            "title": "Case Title",
+            "type": "string"
+          },
+          "total_hours": {
+            "title": "Total Hours",
+            "type": "string"
+          },
+          "entry_count": {
+            "title": "Entry Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "case_id",
+          "case_title",
+          "total_hours",
+          "entry_count"
+        ],
+        "title": "WorkloadCaseRow",
+        "type": "object"
+      },
+      "WorkloadMonthRow": {
+        "additionalProperties": false,
+        "properties": {
+          "month": {
+            "title": "Month",
+            "type": "string"
+          },
+          "total_hours": {
+            "title": "Total Hours",
+            "type": "string"
+          },
+          "entry_count": {
+            "title": "Entry Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "month",
+          "total_hours",
+          "entry_count"
+        ],
+        "title": "WorkloadMonthRow",
+        "type": "object"
+      },
+      "WorkloadProjectionOutput-Input": {
+        "additionalProperties": false,
+        "properties": {
+          "by_case": {
+            "items": {
+              "$ref": "#/components/schemas/WorkloadCaseRow"
+            },
+            "title": "By Case",
+            "type": "array"
+          },
+          "by_month": {
+            "items": {
+              "$ref": "#/components/schemas/WorkloadMonthRow"
+            },
+            "title": "By Month",
+            "type": "array"
+          },
+          "calendar_days": {
+            "items": {
+              "$ref": "#/components/schemas/WorkloadCalendarDay"
+            },
+            "title": "Calendar Days",
+            "type": "array"
+          }
+        },
+        "required": [
+          "by_case",
+          "by_month",
+          "calendar_days"
+        ],
+        "title": "WorkloadProjectionOutput",
+        "type": "object"
+      },
+      "WorkloadProjectionOutput-Output": {
+        "additionalProperties": false,
+        "properties": {
+          "by_case": {
+            "items": {
+              "$ref": "#/components/schemas/WorkloadCaseRow"
+            },
+            "title": "By Case",
+            "type": "array"
+          },
+          "by_month": {
+            "items": {
+              "$ref": "#/components/schemas/WorkloadMonthRow"
+            },
+            "title": "By Month",
+            "type": "array"
+          },
+          "calendar_days": {
+            "items": {
+              "$ref": "#/components/schemas/WorkloadCalendarDay"
+            },
+            "title": "Calendar Days",
+            "type": "array"
+          }
+        },
+        "required": [
+          "by_case",
+          "by_month",
+          "calendar_days"
+        ],
+        "title": "WorkloadProjectionOutput",
+        "type": "object"
+      },
+      "WorkloadQuery": {
+        "additionalProperties": false,
+        "properties": {
+          "month": {
+            "anyOf": [
+              {
+                "maxLength": 7,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Month"
+          }
+        },
+        "title": "WorkloadQuery",
         "type": "object"
       }
     }

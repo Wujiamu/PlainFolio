@@ -8,6 +8,12 @@ import type {
   GraphChange, GraphCommandRunner, GraphRules, GraphSnapshot,
 } from './types';
 
+const SOURCE_KIND_LABEL: Record<'human' | 'program' | 'agent', string> = {
+  human: '人工',
+  program: '程序',
+  agent: 'Agent',
+};
+
 const COMMAND_LABELS: Record<string, string> = {
   add_entity: 'Agent 新建主体',
   update_entity: 'Agent 修改主体',
@@ -94,16 +100,22 @@ export function GraphChangeReview({ ws, rules, readOnly, onCommand }: {
         <p className="muted">没有待确认的 Agent 修改。</p>
       ) : (
         <ul className="graph-review-list">
-          {ws.pending_changes.map((change) => (
-            <li key={change.id} className="graph-review-item">
-              <header>
-                <strong>{COMMAND_LABELS[change.command] ?? change.command}</strong>
-                <span className="muted">
-                  {new Date(change.created_at).toLocaleTimeString('zh-CN', {
-                    hour: '2-digit', minute: '2-digit',
-                  })}
-                </span>
-              </header>
+          {ws.pending_changes.map((change) => {
+            const sourceKind = change.source_kind ?? (change.actor === 'agent' ? 'agent' : 'human');
+            return (
+              <li key={change.id} className="graph-review-item">
+                <header>
+                  <strong>{COMMAND_LABELS[change.command] ?? change.command}</strong>
+                  <span className={`agent-badge agent-${sourceKind === 'agent' ? 'pending' : 'accepted'}`}
+                    style={{ marginLeft: 6 }}>
+                    {SOURCE_KIND_LABEL[sourceKind]}
+                  </span>
+                  <span className="muted">
+                    {new Date(change.created_at).toLocaleTimeString('zh-CN', {
+                      hour: '2-digit', minute: '2-digit',
+                    })}
+                  </span>
+                </header>
               <ul className="graph-review-diff">
                 {change.diff.map((entry) => (
                   <li key={`${entry.target}-${entry.id}`}>{describeDiffEntry(entry, ws, rules)}</li>
@@ -119,7 +131,8 @@ export function GraphChangeReview({ ws, rules, readOnly, onCommand }: {
                   onClick={() => void run(change, { type: 'revert_change', change_id: change.id })}>撤回</button>
               </div>
             </li>
-          ))}
+            );
+          })}
         </ul>
       )}
     </section>

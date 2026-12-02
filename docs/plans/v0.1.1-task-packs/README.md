@@ -74,16 +74,16 @@
 | `TP-2.3A` | `P2-H7` 多版本文书 Diff 纯函数与单元测试 | Hermes | 无 | 2 | 已合入（Hermes） |
 | `TP-2.3B` | `P2-H7` 文书视觉 Diff API 与双栏红绿对照前端 | Executor | `TP-2.3A` | 4 | 已合入（Executor） |
 | `TP-2.4A` | `P2-H2` 资金流向净流向与环路识别纯函数 | Hermes | 无 | 2 | 已合入（Hermes） |
-| `TP-2.4B` | `P2-H2` 资金流向专项图视图与 D1/D2/D3 导出 | Executor | `TP-2.4A` | 4 | 待派发 |
+| `TP-2.4B` | `P2-H2` 资金流向专项图视图与 D1/D2/D3 导出 | Executor | `TP-2.4A` | 4 | 已合入（Executor） |
 | `TP-2.5A` | `P2-H8` 工时分布与期限月历热力聚合纯函数 | Hermes | 无 | 2 | 已合入（Hermes） |
-| `TP-2.5B` | `P2-H8` 工时负荷与期限月历前端只读面板 | Executor | `TP-2.5A` | 3–4 | 待派发 |
-| `TP-2.6` | `P2-G2` 按材料/证据反查受影响关系边（质证压力测试） | Executor | 无 | 3–4 | 待派发 |
+| `TP-2.5B` | `P2-H8` 工时负荷与期限月历前端只读面板 | Executor | `TP-2.5A` | 3–4 | 已合入（Executor） |
+| `TP-2.6` | `P2-G2` 按材料/证据反查受影响关系边（质证压力测试） | Executor | 无 | 3–4 | 已合入（Executor） |
 | `TP-2.7A` | `P2-G3` 图论“结构洞”确定性拓扑体检纯函数 | Hermes | 无 | 2 | 已合入（Hermes） |
-| `TP-2.7B` | `P2-G3` 结构洞庭前体检 API 与前端抽屉面板 | Executor | `TP-2.7A` | 3–4 | 待派发 |
-| `TP-2.8` | `P2-G4` 主体与关系事实表格视图与画布双向编辑 | Executor | 无 | 3–4 | 待派发 |
+| `TP-2.7B` | `P2-G3` 结构洞庭前体检 API 与前端抽屉面板 | Executor | `TP-2.7A` | 3–4 | 已合入（Executor） |
+| `TP-2.8` | `P2-G4` 主体与关系事实表格视图与画布双向编辑 | Executor | 无 | 3–4 | 已合入（Executor） |
 | `TP-2.9A` | `P2-G5` 高频案由静态空白骨架模板定义与单测 | Hermes | 无 | 2 | 已合入（Hermes） |
-| `TP-2.9B` | `P2-G5` 骨架一键套用服务与 `human/program/agent` 来源标识 | Executor | `TP-2.9A` | 4 | 待派发 |
-| `TP-2.10` | `P2-G1` GIS 风格同坐标多图层透明叠放 | Executor | 无 | 3 | 待派发 |
+| `TP-2.9B` | `P2-G5` 骨架一键套用服务与 `human/program/agent` 来源标识 | Executor | `TP-2.9A` | 4 | 已合入（Executor） |
+| `TP-2.10` | `P2-G1` GIS 风格同坐标多图层透明叠放 | Executor | 无 | 3 | 已合入（Executor） |
 | `TP-2.11A` | 工时导出可替换格式化层纯函数（通用 CSV/表格） | Hermes | 无 | 2 | 已合入（Hermes） |
 
 ### Wave 3：三段迁移与核心业务工作台（迁移 `0010`–`0012` · 16 包）

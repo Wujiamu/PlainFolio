@@ -4,7 +4,10 @@
  * 图例的四档线型来自规则配置，导出与屏幕一致。
  */
 import { credibilityRule, entityKindLabel, relationKindLabel, roleLabel } from './rules';
+import { edgeLayerMatches } from './GraphLayerControl';
+import type { GraphLayerKey, InactiveLayerMode } from './GraphLayerControl';
 import type { CanvasEdge, CanvasGroup, CanvasModel, CanvasNode, GraphRules } from './types';
+import type { FundFlowAnalysisOut } from '../api/endpoints';
 import { NODE_HEIGHT, NODE_WIDTH } from './layout';
 import { buildSvgMetadata } from '../ui/exportMeta';
 
@@ -38,6 +41,8 @@ export interface ExportInput {
   generatedAt?: string;
   projection?: GraphExportProjection;
   showWorkingLabels?: boolean;
+  activeLayers?: ReadonlySet<GraphLayerKey>;
+  inactiveLayerMode?: InactiveLayerMode;
 }
 
 function escapeXml(value: string): string {
@@ -101,8 +106,12 @@ export function buildGraphSvg(input: ExportInput): { svg: string; width: number;
     ? projection.includedIds.has(node.id)
     : !node.group_id || !collapsed.has(node.group_id));
   const nodeById = new Map(nodes.map((node) => [node.id, node]));
-  const edges = model.edges.filter((edge) => nodeById.has(edge.source) && nodeById.has(edge.target)
-    && (!projection || (projection.includedIds.has(edge.id) && edge.credibility !== 'ruled_out')));
+  const activeLayers = input.activeLayers;
+  const inactiveMode = input.inactiveLayerMode ?? 'dim';
+  const edges = model.edges
+    .filter((edge) => nodeById.has(edge.source) && nodeById.has(edge.target)
+      && (!projection || (projection.includedIds.has(edge.id) && edge.credibility !== 'ruled_out')))
+    .filter((edge) => !activeLayers || inactiveMode !== 'hide' || edgeLayerMatches(edge, activeLayers));
   const renderedIds = new Set([...nodes.map(({ id }) => id), ...edges.map(({ id }) => id)]);
   const visibleReferences = projection?.references.filter((item) => renderedIds.has(item.targetId)) ?? [];
   const footnotes = visibleReferences.slice(0, 12);
@@ -186,7 +195,9 @@ export function buildGraphSvg(input: ExportInput): { svg: string; width: number;
     const cy = (sy + ty) / 2 + ny * bend;
     const dash = rule.dash ? ` stroke-dasharray="${rule.dash}"` : '';
     const marker = edge.directed ? ` marker-end="url(#arrow-${edge.credibility})"` : '';
-    parts.push(`<path d="M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} `
+    const layerDimmed = Boolean(activeLayers && !edgeLayerMatches(edge, activeLayers));
+    const groupAttrs = layerDimmed ? ' opacity="0.15"' : '';
+    parts.push(`<g${groupAttrs}><path d="M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} `
       + `${tx.toFixed(1)} ${ty.toFixed(1)}" fill="none" stroke="${rule.stroke}" `
       + `stroke-width="${rule.width}"${dash}${marker} stroke-linecap="round"/>`);
     const labelX = 0.25 * sx + 0.5 * cx + 0.25 * tx;
@@ -200,7 +211,7 @@ export function buildGraphSvg(input: ExportInput): { svg: string; width: number;
     const mainText = truncate(main, 260, 11);
     const sourceText = truncate(sources, 300, 10);
     const boxWidth = Math.max(textWidth(mainText, 11), textWidth(sourceText, 10)) + 14;
-    parts.push(`<g><rect x="${(labelX - boxWidth / 2).toFixed(1)}" y="${(labelY - 20).toFixed(1)}" `
+    parts.push(`<rect x="${(labelX - boxWidth / 2).toFixed(1)}" y="${(labelY - 20).toFixed(1)}" `
       + `width="${boxWidth.toFixed(1)}" height="30" rx="5" fill="#ffffff" fill-opacity="0.94" `
       + 'stroke="#d7ded7" stroke-width="0.8"/>'
       + `<text x="${labelX.toFixed(1)}" y="${(labelY - 7).toFixed(1)}" text-anchor="middle" `
@@ -330,4 +341,78 @@ export async function downloadPngFile(filename: string, svg: string,
 export function edgeStyleOf(rules: GraphRules, edge: CanvasEdge): { stroke: string; dash: string } {
   const rule = credibilityRule(rules, edge.credibility);
   return { stroke: rule.stroke, dash: rule.dash };
+}
+
+/** 资金流向专项 SVG（P2-H2 / TP-2.4B）：按单个币种聚合渲染流向与回流环。 */
+export function buildFundFlowSvg({
+  title,
+  caseTitle,
+  currency,
+  bucket,
+  entityNames,
+  cycleEdgeKeys,
+}: {
+  title: string;
+  caseTitle: string;
+  currency: string;
+  bucket: FundFlowAnalysisOut['currencies'][string];
+  entityNames: Record<string, string>;
+  cycleEdgeKeys?: ReadonlySet<string>;
+}): { svg: string; width: number; height: number } {
+  const ids = bucket.entity_balances.map((b) => b.entity_id);
+  const n = Math.max(ids.length, 1);
+  const width = 760;
+  const height = 460;
+  const cx = width / 2;
+  const cy = height / 2 + 12;
+  const radius = Math.min(width, height) * 0.34;
+  const pos = new Map<string, { x: number; y: number }>();
+  ids.forEach((id, idx) => {
+    const angle = (2 * Math.PI * idx) / n - Math.PI / 2;
+    pos.set(id, { x: cx + Math.cos(angle) * radius, y: cy + Math.sin(angle) * radius });
+  });
+
+  const maxTotal = Math.max(...bucket.flows.map((f) => f.total_cents), 1);
+  const parts: string[] = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family='${FONT}'>`,
+    buildSvgMetadata(`${title} · 资金流向（${currency}）`),
+    '<defs>',
+    '<marker id="ff-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#2f5d50"/></marker>',
+    '<marker id="ff-arrow-cycle" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#b3261e"/></marker>',
+    '</defs>',
+    `<rect width="${width}" height="${height}" fill="#ffffff"/>`,
+    `<text x="24" y="34" font-size="18" font-weight="700" fill="#202c29">${escapeXml(title)} · 资金流向（${escapeXml(currency)}）</text>`,
+    `<text x="24" y="54" font-size="12" fill="#53635c">${escapeXml(caseTitle)} · 共 ${bucket.flows.length} 条净流向 · 环路 ${bucket.cycles.length} 条</text>`,
+  ];
+
+  for (const flow of bucket.flows) {
+    const fromPos = pos.get(flow.from_id);
+    const toPos = pos.get(flow.to_id);
+    if (!fromPos || !toPos) continue;
+    const isCycle = Boolean(cycleEdgeKeys?.has(`${flow.from_id}->${flow.to_id}`));
+    const stroke = isCycle ? '#b3261e' : '#2f5d50';
+    const strokeWidth = flow.total_cents > 0 ? Math.max(1.5, Math.min(8, 1.5 + (flow.total_cents / maxTotal) * 6)) : 1.5;
+    const midX = (fromPos.x + toPos.x) / 2;
+    const midY = (fromPos.y + toPos.y) / 2 - 14;
+    const amountLabel = (flow.total_cents / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    parts.push(
+      `<path d="M ${fromPos.x.toFixed(1)} ${fromPos.y.toFixed(1)} Q ${midX.toFixed(1)} ${midY.toFixed(1)} ${toPos.x.toFixed(1)} ${toPos.y.toFixed(1)}" fill="none" stroke="${stroke}" stroke-width="${strokeWidth.toFixed(1)}" marker-end="url(#${isCycle ? 'ff-arrow-cycle' : 'ff-arrow'})"/>`,
+      `<text x="${midX.toFixed(1)}" y="${midY.toFixed(1)}" text-anchor="middle" font-size="11" font-weight="600" fill="${stroke}">${escapeXml(amountLabel)}</text>`,
+    );
+  }
+
+  for (const bal of bucket.entity_balances) {
+    const p = pos.get(bal.entity_id);
+    if (!p) continue;
+    const label = truncate(entityNames[bal.entity_id] ?? bal.entity_id, 130, 12);
+    const netYuan = (bal.net_cents / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    parts.push(
+      `<rect x="${(p.x - 74).toFixed(1)}" y="${(p.y - 24).toFixed(1)}" width="148" height="48" rx="8" fill="#ffffff" stroke="#a7b5aa"/>`,
+      `<text x="${p.x.toFixed(1)}" y="${(p.y - 4).toFixed(1)}" text-anchor="middle" font-size="12" font-weight="600" fill="#202c29">${escapeXml(label)}</text>`,
+      `<text x="${p.x.toFixed(1)}" y="${(p.y + 14).toFixed(1)}" text-anchor="middle" font-size="10.5" fill="${bal.net_cents >= 0 ? '#2f5d50' : '#b3261e'}">净 ${bal.net_cents >= 0 ? '+' : ''}${escapeXml(netYuan)}</text>`,
+    );
+  }
+
+  parts.push('</svg>');
+  return { svg: parts.join(''), width, height };
 }

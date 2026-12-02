@@ -12,22 +12,28 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
-import { chartsApi } from '../api/endpoints';
+import { describeError } from '../api/client';
+import { chartsApi, graphAssistApi } from '../api/endpoints';
+import type { MaterialImpactOut } from '../api/endpoints';
 import { downloadTextFile } from '../claims/exportClaimsSvg';
 import { AppBrand, ThemeSwitcher } from '../components/BrandMark';
 import { ChartExportDialog } from '../components/ChartExportDialog';
 import type { ApprovedIssue, ChartExportFormat, ChartExportSettings } from '../components/ChartExportDialog';
 import { EntityDiscoveryDialog } from './EntityDiscoveryDialog';
 import { EvidenceCatalogPanel } from './EvidenceCatalogPanel';
+import { FundFlowView } from './FundFlowView';
 import { GraphAuditDrawer } from './GraphAuditDrawer';
 import { GraphCanvas } from './GraphCanvas';
 import type { LayoutPayload, Selection } from './GraphCanvas';
 import { GraphChangeReview } from './GraphChangeReview';
 import {
-  AddToGraphDialog, ArchiveDialog, DeleteDialog, EntityDialog, GraphDialog, GroupDialog,
-  RelationDialog, SourcePreviewDialog,
+  AddToGraphDialog, ApplyTemplateDialog, ArchiveDialog, DeleteDialog, EntityDialog,
+  GraphDialog, GroupDialog, RelationDialog, SourcePreviewDialog,
 } from './GraphDialogs';
 import type { RelationDialogPrefill } from './GraphDialogs';
+import { GraphFactTableView } from './GraphFactTableView';
+import { allGraphLayers, GraphLayerControl } from './GraphLayerControl';
+import type { GraphLayerKey, InactiveLayerMode } from './GraphLayerControl';
 import { InspectorPanel } from './InspectorPanel';
 import { SnapshotDrawer } from './SnapshotDrawer';
 import { TableImportDialog } from './TableImportDialog';
@@ -160,6 +166,14 @@ export function GraphWorkspace({
   const [auditRefresh, setAuditRefresh] = useState(0);
   const [discoveryOpen, setDiscoveryOpen] = useState(false);
   const [tableImportOpen, setTableImportOpen] = useState(false);
+  const [templateOpen, setTemplateOpen] = useState(false);
+  const [viewMode, setViewMode] = useState<'canvas' | 'table' | 'fund_flow'>('canvas');
+  const [activeLayers, setActiveLayers] = useState<Set<GraphLayerKey>>(() => allGraphLayers());
+  const [inactiveLayerMode, setInactiveLayerMode] = useState<InactiveLayerMode>('dim');
+  const [impactTarget, setImpactTarget] = useState('');
+  const [impactResult, setImpactResult] = useState<MaterialImpactOut | null>(null);
+  const [impactLoading, setImpactLoading] = useState(false);
+  const [impactError, setImpactError] = useState('');
 
   const activeGraph: RelationGraph | null = ws.graphs.find((graph) =>
     graph.id === graphId && graph.removed_at === null) ?? graphsActive(ws)[0] ?? null;
@@ -262,6 +276,39 @@ export function GraphWorkspace({
       && (kindFilter === 'all' || kindFilter === edge.kind)),
   }), [model, credibilityFilter, kindFilter]);
 
+  const impactByRelationId = useMemo(() => {
+    if (!impactResult) return undefined;
+    const map = new Map<string, 'sole' | 'corroborated'>();
+    for (const item of impactResult.edges) {
+      map.set(item.relation_id, item.dependency);
+    }
+    return map;
+  }, [impactResult]);
+
+  async function runMaterialImpact(nextTarget: string) {
+    setImpactTarget(nextTarget);
+    setImpactError('');
+    if (!nextTarget || !caseId) {
+      setImpactResult(null);
+      return;
+    }
+    const [kind, id] = nextTarget.split(':', 2);
+    setImpactLoading(true);
+    try {
+      const out = await graphAssistApi.materialImpact(caseId, {
+        material_id: kind === 'material' ? id : undefined,
+        evidence_item_id: kind === 'evidence' ? id : undefined,
+        graph_id: activeGraph?.id,
+      });
+      setImpactResult(out);
+    } catch (cause) {
+      setImpactError(describeError(cause));
+      setImpactResult(null);
+    } finally {
+      setImpactLoading(false);
+    }
+  }
+
   function handleExportSvg() {
     if (!activeGraph) return;
     try {
@@ -271,6 +318,8 @@ export function GraphWorkspace({
         model: filteredModel,
         rules,
         note: ws.archived ? '案件已归档 · 只读导出' : undefined,
+        activeLayers,
+        inactiveLayerMode,
       });
       downloadSvgFile(exportFileName(activeGraph.title, 'svg'), svg);
     } catch (cause) {
@@ -286,6 +335,8 @@ export function GraphWorkspace({
         caseTitle: ws.case_title,
         model: filteredModel,
         rules,
+        activeLayers,
+        inactiveLayerMode,
       });
       await downloadPngFile(exportFileName(activeGraph.title, 'png'), svg, width, height);
     } catch (cause) {
@@ -341,6 +392,8 @@ export function GraphWorkspace({
         rules,
         showWorkingLabels,
         note: ws.archived ? '案件已归档 · 只读导出' : undefined,
+        activeLayers,
+        inactiveLayerMode,
       });
       if (signal?.aborted) return;
       if (format === 'svg') {
@@ -703,8 +756,42 @@ export function GraphWorkspace({
                   <button type="button" disabled={readOnly || !activeGraph} onClick={() => setTableImportOpen(true)}>
                     表格映射出边
                   </button>
+                  <button type="button" disabled={readOnly || !activeGraph} onClick={() => setTemplateOpen(true)}>
+                    套用案由骨架
+                  </button>
+                  <label className="graph-field-inline">
+                    质证压力测试
+                    <select
+                      aria-label="质证压力测试目标"
+                      value={impactTarget}
+                      disabled={impactLoading}
+                      onChange={(event) => void runMaterialImpact(event.target.value)}
+                    >
+                      <option value="">不筛选</option>
+                      {(ws.materials ?? []).map((m) => (
+                        <option key={`m-${m.id}`} value={`material:${m.id}`}>材料：{m.title}</option>
+                      ))}
+                      {(ws.evidence?.items ?? []).filter((e) => !e.removed_at).map((e) => (
+                        <option key={`e-${e.id}`} value={`evidence:${e.id}`}>证据：{e.title}</option>
+                      ))}
+                    </select>
+                  </label>
+                  {impactTarget ? (
+                    <button type="button" onClick={() => void runMaterialImpact('')}>清除压测</button>
+                  ) : null}
                 </div>
               ) : null}
+              <div className="graph-view-switch" role="group" aria-label="视图切换" style={{ display: 'flex', gap: 4 }}>
+                <button type="button" aria-pressed={viewMode === 'canvas'} onClick={() => setViewMode('canvas')}>
+                  画布视图
+                </button>
+                <button type="button" aria-pressed={viewMode === 'table'} onClick={() => setViewMode('table')}>
+                  事实表格
+                </button>
+                <button type="button" aria-pressed={viewMode === 'fund_flow'} onClick={() => setViewMode('fund_flow')}>
+                  资金流向
+                </button>
+              </div>
               <div className="graph-add-tools">
                 <button type="button" disabled={readOnly}
                   onClick={() => setAddToGraphOpen(true)}>加入本图…</button>
@@ -757,20 +844,92 @@ export function GraphWorkspace({
               </div>
             ) : null}
 
-            <GraphCanvas
-              model={model}
-              rules={rules}
-              graphId={graphKey}
-              selected={selection}
-              onSelect={setSelection}
-              readOnly={readOnly}
-              filters={{ credibility: credibilityFilter, kind: kindFilter }}
-              highlight={pathActive && pathSearch
-                ? { nodeIds: pathSearch.nodeIds, edgeIds: pathSearch.edgeIds } : null}
-              onSaveLayout={handleSaveLayout}
-              onToggleGroup={toggleGroup}
-              onEditGroup={editGroup}
-            />
+            {viewMode === 'canvas' ? (
+              <div style={{ padding: '4px 12px', borderBottom: '1px solid var(--line)' }}>
+                <GraphLayerControl
+                  activeLayers={activeLayers}
+                  inactiveMode={inactiveLayerMode}
+                  onChangeMode={setInactiveLayerMode}
+                  onToggleLayer={(key) => {
+                    setActiveLayers((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(key)) next.delete(key);
+                      else next.add(key);
+                      return next;
+                    });
+                  }}
+                  onSelectAll={() => setActiveLayers(allGraphLayers())}
+                />
+              </div>
+            ) : null}
+
+            {impactError ? (
+              <p role="alert" className="graph-error-inline" style={{ margin: '6px 12px' }}>
+                质证压力测试失败：{impactError}
+              </p>
+            ) : null}
+
+            {impactResult ? (
+              <div role="status" className="graph-path-result" style={{ margin: '6px 12px' }}>
+                <strong>质证压力测试：</strong>
+                <span>
+                  唯一依据 <strong style={{ color: '#b3261e' }}>{impactResult.sole_count}</strong> 条 · 多处佐证{' '}
+                  <strong style={{ color: '#9c5a00' }}>{impactResult.corroborated_count}</strong> 条
+                </span>
+                {impactResult.edges.length > 0 ? (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                    {impactResult.edges.map((edge) => (
+                      <button
+                        key={edge.relation_id}
+                        type="button"
+                        onClick={() => {
+                          setViewMode('canvas');
+                          setSelection({ type: 'relation', id: edge.relation_id });
+                        }}
+                      >
+                        [{edge.dependency === 'sole' ? '唯一依据' : '多处佐证'}] {edge.from_name} → {edge.to_name}
+                        {edge.label ? `（${edge.label}）` : ''}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            {viewMode === 'table' ? (
+              <GraphFactTableView ws={ws} rules={rules} readOnly={readOnly} run={run} />
+            ) : viewMode === 'fund_flow' && activeGraph ? (
+              <FundFlowView
+                caseId={caseId}
+                graphId={activeGraph.id}
+                graphTitle={activeGraph.title}
+                ws={ws}
+                onSelectRelation={(relationId) => {
+                  setViewMode('canvas');
+                  setSelection({ type: 'relation', id: relationId });
+                }}
+                onOpenExportDialog={caseId ? () => setExportOpen({}) : undefined}
+                onLocalError={onLocalError}
+              />
+            ) : (
+              <GraphCanvas
+                model={model}
+                rules={rules}
+                graphId={graphKey}
+                selected={selection}
+                onSelect={setSelection}
+                readOnly={readOnly}
+                filters={{ credibility: credibilityFilter, kind: kindFilter }}
+                highlight={pathActive && pathSearch
+                  ? { nodeIds: pathSearch.nodeIds, edgeIds: pathSearch.edgeIds } : null}
+                activeLayers={activeLayers}
+                inactiveLayerMode={inactiveLayerMode}
+                impactByRelationId={impactByRelationId}
+                onSaveLayout={handleSaveLayout}
+                onToggleGroup={toggleGroup}
+                onEditGroup={editGroup}
+              />
+            )}
           </section>
 
           <aside className="graph-side">
@@ -921,6 +1080,11 @@ export function GraphWorkspace({
           refreshToken={auditRefresh}
           onOpenSourcePreview={onOpenSourcePreview ?? (() => {})}
           onAddOrphanEntity={handleAddOrphanEntity}
+          onFocusSelection={(sel) => {
+            setAuditOpen(false);
+            setViewMode('canvas');
+            setSelection(sel);
+          }}
           onCreateAffiliateRelation={(prefill) => {
             setAuditOpen(false);
             setRelationDialog({
@@ -969,6 +1133,18 @@ export function GraphWorkspace({
             );
             void onReload?.();
           }}
+        />
+      ) : null}
+      {templateOpen && caseId && activeGraph ? (
+        <ApplyTemplateDialog
+          caseId={caseId}
+          graphId={activeGraph.id}
+          onApplied={async () => {
+            setAuditRefresh((value) => value + 1);
+            onLocalNotice?.('已套用高频案由空白骨架，请逐个替换占位主体并补充出处。');
+            await onReload?.();
+          }}
+          onClose={() => setTemplateOpen(false)}
         />
       ) : null}
     </div>

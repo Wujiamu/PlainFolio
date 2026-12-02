@@ -15,6 +15,8 @@ OPERATIONS = [
     # 首页跨案期限时间轴：只读投影，全部未归档案件、不分页。
     ('dashboard_deadlines', 'get', '/api/v1/dashboard/deadlines',
      'DashboardDeadlinesInput', 'DashboardDeadlinesOutput'),
+    ('dashboard_workload', 'get', '/api/v1/dashboard/workload',
+     'WorkloadQuery', 'WorkloadProjectionOutput'),
     ('get_case', 'get', '/api/v1/cases/{case_id}', 'CaseInput', 'CaseOverview'),
     # 模块开关：前端据此隐藏页签并跳过必然 404 的请求。
     ('list_modules', 'get', '/api/v1/modules', 'ModulesQuery', 'ModulesOutput'),
@@ -135,6 +137,11 @@ OPERATIONS = [
     ('graph_cooccurrence', 'get', '/api/v1/cases/{case_id}/graphs/assist/cooccurrence', 'CooccurrenceQuery', 'CooccurrenceOutput'),
     ('graph_segment_hints', 'get', '/api/v1/cases/{case_id}/graphs/assist/segment-hints', 'SegmentHintsQuery', 'SegmentHints'),
     ('graph_assist_audit', 'get', '/api/v1/cases/{case_id}/graphs/assist/audit', 'GraphAuditQuery', 'GraphAuditOutput'),
+    ('graph_material_impact', 'get', '/api/v1/cases/{case_id}/graphs/assist/material-impact', 'MaterialImpactQuery', 'MaterialImpactOutput'),
+    ('graph_topology_audit', 'get', '/api/v1/cases/{case_id}/graphs/assist/topology-audit', 'TopologyAuditQuery', 'TopologyAuditOutput'),
+    ('graph_templates', 'get', '/api/v1/graph/templates', 'GraphTemplatesQuery', 'GraphTemplateListOutput'),
+    ('graph_fund_flows', 'get', '/api/v1/cases/{case_id}/graphs/fund-flows', 'FundFlowQuery', 'FundFlowAnalysisOutput'),
+    ('graph_apply_template', 'post', '/api/v1/cases/{case_id}/graphs/{graph_id}/apply-template', 'ApplyGraphTemplateInput', 'GraphWorkspace'),
     ('graph_entity_candidates', 'get', '/api/v1/cases/{case_id}/graphs/assist/entity-candidates', 'EntityCandidatesQuery', 'EntityCandidateOutput'),
     ('materials_coverage_matrix', 'get', '/api/v1/cases/{case_id}/materials/coverage-matrix', 'CoverageMatrixQuery', 'CorpusCoverageMatrix'),
     ('graph_import_table_preview', 'post', '/api/v1/cases/{case_id}/graphs/import-table/preview', 'TablePreviewInput', 'TablePreviewOutput'),

@@ -16,9 +16,10 @@ from .. import graph, graph_assist, table_graph_import
 from ..errors import ErrorCode, WorkbenchError
 from ..schemas import (
     AddAliasInput, AddConsentInput, AddEntityInput, AddSourceInput, AddToGraphInput,
-    CreateGraphInput, CreateSnapshotInput, EntityRevisionInput, GraphAcceptAllInput,
+    ApplyGraphTemplateInput, CreateGraphInput, CreateSnapshotInput, EntityRevisionInput,
+    FundFlowAnalysisOutput, GraphAcceptAllInput,
     AddGraphRelationInput, GraphChangeIdInput, GraphRevisionInput, GraphRulesOutput,
-    GraphWorkspace, RelationRevisionInput, RemoveAliasInput, RemoveFromGraphInput,
+    GraphTemplateListOutput, GraphWorkspace, RelationRevisionInput, RemoveAliasInput, RemoveFromGraphInput,
     RemoveGroupInput, RemoveSourceInput, RemovalImpactOut, RemovalImpactQuery,
     RestoreSnapshotInput, SaveLayoutInput, SearchScope, SetNodeGroupInput, SnapshotDiffOut,
     SnapshotDiffQuery, SnapshotListOutput, SnapshotOut, UpdateEntityInput, UpdateGraphInput,
@@ -57,9 +58,73 @@ def get_graph_rules() -> GraphRulesOutput:
     return GraphRulesOutput(rules=graph_rules.get_rules())
 
 
+@router.get("/graph/templates", response_model=GraphTemplateListOutput)
+def list_graph_templates() -> GraphTemplateListOutput:
+    return graph.list_templates()
+
+
 @router.get("/cases/{case_id}/graphs", response_model=GraphWorkspace)
 def get_workspace(case_id: str, session: Session = Depends(get_db)) -> GraphWorkspace:
     return graph.get_workspace(session, uuid_of(case_id, "case_id"))
+
+
+@router.get("/cases/{case_id}/graphs/fund-flows", response_model=FundFlowAnalysisOutput)
+def get_fund_flows(
+    case_id: str,
+    graph_id: str | None = None,
+    session: Session = Depends(get_db),
+) -> FundFlowAnalysisOutput:
+    return graph.get_fund_flow_analysis(
+        session,
+        uuid_of(case_id, "case_id"),
+        graph_id=uuid_of(graph_id, "graph_id") if graph_id is not None else None,
+    )
+
+
+@router.post("/cases/{case_id}/graphs/{graph_id}/apply-template", response_model=GraphWorkspace)
+def apply_graph_template(
+    case_id: str,
+    graph_id: str,
+    payload: ApplyGraphTemplateInput,
+    session: Session = Depends(get_db),
+) -> GraphWorkspace:
+    _check_case(case_id, payload)
+    _same(("路径图", uuid_of(graph_id, "graph_id")), ("请求图", payload.graph_id))
+    return graph.apply_template(session, payload, actor=ACTOR, entry="program:template")
+
+
+@router.get("/cases/{case_id}/graphs/assist/material-impact",
+            response_model=graph_assist.MaterialImpactOutput)
+def material_impact(
+    case_id: str,
+    material_id: str | None = None,
+    evidence_item_id: str | None = None,
+    graph_id: str | None = None,
+    session: Session = Depends(get_db),
+) -> graph_assist.MaterialImpactOutput:
+    return graph_assist.analyze_material_impact(
+        session,
+        uuid_of(case_id, "case_id"),
+        material_id=uuid_of(material_id, "material_id") if material_id is not None else None,
+        evidence_item_id=uuid_of(evidence_item_id, "evidence_item_id") if evidence_item_id is not None else None,
+        graph_id=uuid_of(graph_id, "graph_id") if graph_id is not None else None,
+    )
+
+
+@router.get("/cases/{case_id}/graphs/assist/topology-audit",
+            response_model=graph_assist.TopologyAuditOutput)
+def topology_audit(
+    case_id: str,
+    graph_id: str | None = None,
+    large_fund_cents: int = Query(10_000_000, ge=0),
+    session: Session = Depends(get_db),
+) -> graph_assist.TopologyAuditOutput:
+    return graph_assist.audit_structural_holes(
+        session,
+        uuid_of(case_id, "case_id"),
+        graph_id=uuid_of(graph_id, "graph_id") if graph_id is not None else None,
+        large_fund_cents=large_fund_cents,
+    )
 
 
 @router.get("/cases/{case_id}/graphs/assist/cooccurrence",

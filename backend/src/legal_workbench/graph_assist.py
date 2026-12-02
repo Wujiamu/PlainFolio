@@ -10,7 +10,7 @@ from pydantic import Field
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
-from . import cases, coverage, evidence_catalog, graph, graph_rules, materials, models, search
+from . import cases, coverage, evidence_catalog, graph, graph_rules, graph_topology_audit, materials, models, search
 from .errors import ErrorCode, WorkbenchError
 from .schemas import Contract, Coverage, ResolvedLabelOut, SearchScope, SourceLocation
 from plainfolio_parse.identifiers import (
@@ -1366,3 +1366,275 @@ def extract_entity_alias_candidates(
 
     output_candidates.sort(key=lambda item: (-item.mention_count, item.name))
     return EntityCandidateOutput(case_id=case_id, candidates=output_candidates)
+
+
+# --- Wave 2 Part 2: Material Impact & Topology Audit (TP-2.6 / TP-2.7B) ----
+
+class MaterialImpactQuery(Contract):
+    material_id: UUID | None = None
+    evidence_item_id: UUID | None = None
+    graph_id: UUID | None = None
+
+
+class MaterialImpactEdge(Contract):
+    relation_id: UUID
+    from_entity_id: UUID
+    to_entity_id: UUID
+    from_name: str
+    to_name: str
+    kind: str
+    label: str
+    credibility: str
+    dependency: Literal["sole", "corroborated"]
+    other_source_count: int
+
+
+class MaterialImpactOutput(Contract):
+    target_material_ids: list[UUID]
+    sole_count: int
+    corroborated_count: int
+    edges: list[MaterialImpactEdge]
+
+
+class TopologyAuditQuery(Contract):
+    graph_id: UUID | None = None
+    large_fund_cents: int = Field(default=10_000_000, ge=0)
+
+
+class TopologyFindingOut(Contract):
+    code: str
+    severity: Literal["high", "medium", "info"]
+    title: str
+    detail: str
+    entity_ids: list[str]
+    relation_ids: list[str]
+    suggestion: str
+
+
+class TopologyAuditOutput(Contract):
+    large_fund_cents: int
+    findings: list[TopologyFindingOut]
+
+
+def analyze_material_impact(
+    session: Session,
+    case_id: UUID,
+    *,
+    material_id: UUID | None = None,
+    evidence_item_id: UUID | None = None,
+    graph_id: UUID | None = None,
+) -> MaterialImpactOutput:
+    """P2-G2: Reverse-lookup affected graph edges for a material or evidence item."""
+    if material_id is None and evidence_item_id is None:
+        raise WorkbenchError(ErrorCode.INVALID_INPUT, "请至少指定 material_id 或 evidence_item_id")
+    if session.get(models.Case, case_id) is None:
+        raise WorkbenchError(ErrorCode.NOT_FOUND, "案件不存在", {"case_id": str(case_id)})
+
+    target_material_ids: set[UUID] = set()
+    if material_id is not None:
+        mat = session.get(models.Material, material_id)
+        if mat is None:
+            raise WorkbenchError(ErrorCode.NOT_FOUND, "材料不存在", {"material_id": str(material_id)})
+        if mat.case_id != case_id:
+            raise WorkbenchError(ErrorCode.CASE_MISMATCH, "材料不属于该案件", {"material_id": str(material_id)})
+        target_material_ids.add(material_id)
+
+    if evidence_item_id is not None:
+        item = session.get(models.EvidenceItem, evidence_item_id)
+        if item is None or item.removed_at is not None:
+            raise WorkbenchError(ErrorCode.NOT_FOUND, "证据条目不存在", {"evidence_item_id": str(evidence_item_id)})
+        if item.case_id != case_id:
+            raise WorkbenchError(ErrorCode.CASE_MISMATCH, "证据条目不属于该案件", {"evidence_item_id": str(evidence_item_id)})
+        bound_ids = session.execute(
+            select(models.EvidenceItemBinding.material_id).where(
+                models.EvidenceItemBinding.case_id == case_id,
+                models.EvidenceItemBinding.item_id == evidence_item_id,
+                models.EvidenceItemBinding.removed_at.is_(None),
+            )
+        ).scalars().all()
+        target_material_ids.update(bound_ids)
+
+    edge_filter: set[UUID] | None = None
+    if graph_id is not None:
+        g_row = session.get(models.RelationGraph, graph_id)
+        if g_row is None or g_row.removed_at is not None:
+            raise WorkbenchError(ErrorCode.NOT_FOUND, "关系图不存在", {"graph_id": str(graph_id)})
+        if g_row.case_id != case_id:
+            raise WorkbenchError(ErrorCode.CASE_MISMATCH, "关系图不属于本案", {"graph_id": str(graph_id)})
+        edge_filter = set(
+            session.execute(
+                select(models.RelationGraphEdge.relation_id).where(
+                    models.RelationGraphEdge.case_id == case_id,
+                    models.RelationGraphEdge.graph_id == graph_id,
+                )
+            ).scalars().all()
+        )
+
+    entities = session.execute(
+        select(models.CaseEntity).where(
+            models.CaseEntity.case_id == case_id,
+            models.CaseEntity.removed_at.is_(None),
+        )
+    ).scalars().all()
+    entity_names = {row.id: row.name for row in entities}
+
+    relations = session.execute(
+        select(models.CaseRelation).where(
+            models.CaseRelation.case_id == case_id,
+            models.CaseRelation.removed_at.is_(None),
+        )
+    ).scalars().all()
+
+    sources = session.execute(
+        select(models.GraphSource).where(
+            models.GraphSource.case_id == case_id,
+            models.GraphSource.removed_at.is_(None),
+            models.GraphSource.relation_id.is_not(None),
+        )
+    ).scalars().all()
+
+    seg_ids = {s.segment_id for s in sources if s.segment_id is not None}
+    seg_to_mat: dict[UUID, UUID] = {}
+    if seg_ids:
+        seg_rows = session.execute(
+            select(models.Segment.id, models.FileVersion.material_id)
+            .join(models.ParseRun, models.Segment.parse_run_id == models.ParseRun.id)
+            .join(models.FileVersion, models.ParseRun.file_version_id == models.FileVersion.id)
+            .where(
+                models.Segment.case_id == case_id,
+                models.Segment.id.in_(seg_ids),
+            )
+        ).all()
+        seg_to_mat = {sid: mid for sid, mid in seg_rows}
+
+    rel_materials: dict[UUID, set[UUID]] = defaultdict(set)
+    for src in sources:
+        if src.relation_id is None:
+            continue
+        mat_id = src.material_id or (seg_to_mat.get(src.segment_id) if src.segment_id else None)
+        if mat_id is not None:
+            rel_materials[src.relation_id].add(mat_id)
+
+    edges: list[MaterialImpactEdge] = []
+    for rel in relations:
+        if edge_filter is not None and rel.id not in edge_filter:
+            continue
+        mids = rel_materials.get(rel.id, set())
+        if not (mids & target_material_ids):
+            continue
+        other_mids = mids - target_material_ids
+        dependency: Literal["sole", "corroborated"] = "sole" if not other_mids else "corroborated"
+        edges.append(MaterialImpactEdge(
+            relation_id=rel.id,
+            from_entity_id=rel.from_entity_id,
+            to_entity_id=rel.to_entity_id,
+            from_name=entity_names.get(rel.from_entity_id, "（已删除）"),
+            to_name=entity_names.get(rel.to_entity_id, "（已删除）"),
+            kind=rel.kind,
+            label=rel.label,
+            credibility=rel.credibility,
+            dependency=dependency,
+            other_source_count=len(other_mids),
+        ))
+
+    edges.sort(key=lambda item: (0 if item.dependency == "sole" else 1, str(item.relation_id)))
+    sole_count = sum(1 for item in edges if item.dependency == "sole")
+    corroborated_count = len(edges) - sole_count
+    return MaterialImpactOutput(
+        target_material_ids=sorted(target_material_ids, key=str),
+        sole_count=sole_count,
+        corroborated_count=corroborated_count,
+        edges=edges,
+    )
+
+
+def audit_structural_holes(
+    session: Session,
+    case_id: UUID,
+    *,
+    graph_id: UUID | None = None,
+    large_fund_cents: int = 10_000_000,
+) -> TopologyAuditOutput:
+    """P2-G3: Run deterministic structural-hole audit on the active case/graph topology."""
+    if session.get(models.Case, case_id) is None:
+        raise WorkbenchError(ErrorCode.NOT_FOUND, "案件不存在", {"case_id": str(case_id)})
+
+    node_filter: set[UUID] | None = None
+    edge_filter: set[UUID] | None = None
+    if graph_id is not None:
+        g_row = session.get(models.RelationGraph, graph_id)
+        if g_row is None or g_row.removed_at is not None:
+            raise WorkbenchError(ErrorCode.NOT_FOUND, "关系图不存在", {"graph_id": str(graph_id)})
+        if g_row.case_id != case_id:
+            raise WorkbenchError(ErrorCode.CASE_MISMATCH, "关系图不属于本案", {"graph_id": str(graph_id)})
+        node_filter = set(
+            session.execute(
+                select(models.RelationGraphNode.entity_id).where(
+                    models.RelationGraphNode.case_id == case_id,
+                    models.RelationGraphNode.graph_id == graph_id,
+                )
+            ).scalars().all()
+        )
+        edge_filter = set(
+            session.execute(
+                select(models.RelationGraphEdge.relation_id).where(
+                    models.RelationGraphEdge.case_id == case_id,
+                    models.RelationGraphEdge.graph_id == graph_id,
+                )
+            ).scalars().all()
+        )
+
+    entities = session.execute(
+        select(models.CaseEntity).where(
+            models.CaseEntity.case_id == case_id,
+            models.CaseEntity.removed_at.is_(None),
+        )
+    ).scalars().all()
+    entity_dicts = [
+        {"id": str(e.id), "name": e.name, "kind": e.kind, "removed_at": None}
+        for e in entities
+        if node_filter is None or e.id in node_filter
+    ]
+
+    relations = session.execute(
+        select(models.CaseRelation).where(
+            models.CaseRelation.case_id == case_id,
+            models.CaseRelation.removed_at.is_(None),
+        )
+    ).scalars().all()
+    sources = session.execute(
+        select(models.GraphSource.relation_id).where(
+            models.GraphSource.case_id == case_id,
+            models.GraphSource.removed_at.is_(None),
+            models.GraphSource.relation_id.is_not(None),
+        )
+    ).scalars().all()
+    source_counts: dict[UUID, int] = defaultdict(int)
+    for rid in sources:
+        if rid is not None:
+            source_counts[rid] += 1
+
+    relation_dicts = [
+        {
+            "id": str(r.id),
+            "from_id": str(r.from_entity_id),
+            "to_id": str(r.to_entity_id),
+            "kind": r.kind,
+            "credibility": r.credibility,
+            "amount_cents": (r.attrs or {}).get("amount_cents"),
+            "source_count": source_counts.get(r.id, 0),
+            "removed_at": None,
+        }
+        for r in relations
+        if edge_filter is None or r.id in edge_filter
+    ]
+
+    findings = graph_topology_audit.audit_graph_topology(
+        entity_dicts,
+        relation_dicts,
+        large_fund_cents=large_fund_cents,
+    )
+    return TopologyAuditOutput(
+        large_fund_cents=large_fund_cents,
+        findings=[TopologyFindingOut(**item) for item in findings],
+    )

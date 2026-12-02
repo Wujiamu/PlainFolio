@@ -44,6 +44,12 @@ export type ReviewInboxItem = Schemas['ReviewInboxItem'];
 export type ReviewInboxOutput = Schemas['ReviewInboxOutput'];
 export type FileVersionSummary = Schemas['FileVersionSummary'];
 export type FileVersionDiffOutput = Schemas['FileVersionDiffOutput-Output'];
+export type FundFlowAnalysisOut = Schemas['FundFlowAnalysisOutput-Output'];
+export type WorkloadProjectionOut = Schemas['WorkloadProjectionOutput-Output'];
+export type GraphTemplateListOut = Schemas['GraphTemplateListOutput-Output'];
+export type GraphTemplateOut = GraphTemplateListOut['items'][number];
+export type MaterialImpactOut = Schemas['MaterialImpactOutput'];
+export type TopologyAuditOut = Schemas['TopologyAuditOutput'];
 
 export interface CaseListFilters {
   q?: string;
@@ -119,6 +125,9 @@ export const casesApi = {
   ) =>
     api.get<ReviewInboxOutput>(
       `/api/v1/cases/${caseId}/review-inbox${query(params ?? {})}`, signal),
+  dashboardWorkload: (month?: string, signal?: AbortSignal) =>
+    api.get<WorkloadProjectionOut>(
+      `/api/v1/dashboard/workload${query(month ? { month } : {})}`, signal),
 };
 
 /** 模块开关（Phase 1）：本机启用了哪些可选功能面，前端据此隐藏入口。 */
@@ -290,6 +299,16 @@ export type RemovalImpact = Schemas['RemovalImpactOut'];
 export const graphApi = {
   rules: (signal?: AbortSignal) =>
     api.get<GraphRulesResponse>('/api/v1/graph/rules', signal),
+  templates: (signal?: AbortSignal) =>
+    api.get<GraphTemplateListOut>('/api/v1/graph/templates', signal),
+  applyTemplate: (caseId: string, graphId: string, templateKey: string, requestKey?: string) =>
+    api.post<GraphWorkspaceOut>(
+      `/api/v1/cases/${caseId}/graphs/${graphId}/apply-template`,
+      { case_id: caseId, graph_id: graphId, template_key: templateKey, request_key: requestKey },
+    ),
+  fundFlows: (caseId: string, graphId?: string, signal?: AbortSignal) =>
+    api.get<FundFlowAnalysisOut>(
+      `/api/v1/cases/${caseId}/graphs/fund-flows${query({ graph_id: graphId })}`, signal),
   /** 整案工作区；传 graphId 只收窄该图的成员、分组与快照。 */
   workspace: (caseId: string, graphId?: string, signal?: AbortSignal) =>
     api.get<GraphWorkspaceOut>(
@@ -665,6 +684,17 @@ export const graphAssistApi = {
     return api.get<EntityCandidateOut>(
       `/api/v1/cases/${caseId}/graphs/assist/entity-candidates${qs ? `?${qs}` : ''}`, signal);
   },
+  materialImpact: (caseId: string, params: {
+    material_id?: string;
+    evidence_item_id?: string;
+    graph_id?: string;
+  }, signal?: AbortSignal) =>
+    api.get<MaterialImpactOut>(
+      `/api/v1/cases/${caseId}/graphs/assist/material-impact${query(params)}`, signal),
+  topologyAudit: (caseId: string, params?: { graph_id?: string; large_fund_cents?: number },
+                  signal?: AbortSignal) =>
+    api.get<TopologyAuditOut>(
+      `/api/v1/cases/${caseId}/graphs/assist/topology-audit${query(params ?? {})}`, signal),
 };
 
 export const tableImportApi = {

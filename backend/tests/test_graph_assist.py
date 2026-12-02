@@ -1,4 +1,5 @@
 """Graph assist reads active TEST-ONLY fragments and real exact values."""
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -106,3 +107,78 @@ def test_cross_case_identifiers_are_rejected(db):
     with pytest.raises(WorkbenchError) as segment_error:
         graph_assist.match_entities_in_segment(db, first["case_id"], second["segment_id"])
     assert segment_error.value.code == ErrorCode.CASE_MISMATCH
+
+
+def test_material_impact_classifies_sole_vs_corroborated_and_rejects_cross_case(db, client):
+    from legal_workbench.schemas import AddGraphRelationInput, AddSourceInput, CreateGraphInput
+    from .factories import build_material_with_storage
+    from .graph_factories import build_segment
+
+    first = build_graph_case(db)
+    second = build_graph_case(db)
+    case_id = first["case_id"]
+    graph_id = graph.create_graph(
+        db, CreateGraphInput(case_id=case_id, title="主图"), actor="human", entry="local-web"
+    ).graphs[0].id
+
+    # Create two materials in case 1 and attach sources to relations
+    a = _entity(db, case_id, "TEST-ONLY 原告甲", "原告")
+    b = _entity(db, case_id, "TEST-ONLY 被告乙", "被告")
+    c = _entity(db, case_id, "TEST-ONLY 担保丙", "担保")
+
+    from legal_workbench.storage import Storage
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        store = Storage(root=Path(tmp) / "data")
+        m1 = build_material_with_storage(db, store, case_id=case_id, name="借款合同.txt", content=b"loan")
+        m2 = build_material_with_storage(db, store, case_id=case_id, name="转账回单.txt", content=b"wire")
+        seg1 = build_segment(db, case_id=case_id, material_id=m1["material_id"], file_version_id=m1["file_version_id"], text="借款")
+        seg2 = build_segment(db, case_id=case_id, material_id=m2["material_id"], file_version_id=m2["file_version_id"], text="回单")
+        db.commit()
+
+        from legal_workbench.schemas import AddGraphRelationInput, AddSourceInput
+
+        ws_rel1 = graph.add_relation(
+            db,
+            AddGraphRelationInput(
+                case_id=case_id, from_entity_id=a, to_entity_id=b,
+                kind="debt", label="借款本金", credibility="suspected", graph_id=graph_id,
+            ),
+            actor="human", entry="local-web",
+        )
+        rel1 = [r for r in ws_rel1.relations if r.label == "借款本金"][0].id
+
+        ws_rel2 = graph.add_relation(
+            db,
+            AddGraphRelationInput(
+                case_id=case_id, from_entity_id=c, to_entity_id=b,
+                kind="guarantee", label="连带保证", credibility="suspected", graph_id=graph_id,
+            ),
+            actor="human", entry="local-web",
+        )
+        rel2 = [r for r in ws_rel2.relations if r.label == "连带保证"][0].id
+
+        # rel1 is backed by both m1 and m2 -> corroborated
+        graph.add_source(db, AddSourceInput(case_id=case_id, relation_id=rel1, ref={"segment_id": seg1}), actor="human", entry="local-web")
+        graph.add_source(db, AddSourceInput(case_id=case_id, relation_id=rel1, ref={"segment_id": seg2}), actor="human", entry="local-web")
+        # rel2 is backed ONLY by m1 -> sole
+        graph.add_source(db, AddSourceInput(case_id=case_id, relation_id=rel2, ref={"material_id": m1["material_id"]}), actor="human", entry="local-web")
+        db.rollback()
+
+        res = client.get(
+            f"/api/v1/cases/{case_id}/graphs/assist/material-impact",
+            params={"material_id": str(m1["material_id"]), "graph_id": str(graph_id)},
+        )
+        assert res.status_code == 200, res.text
+        data = res.json()
+        assert data["sole_count"] == 1
+        assert data["corroborated_count"] == 1
+        deps = {e["label"]: e["dependency"] for e in data["edges"]}
+        assert deps == {"连带保证": "sole", "借款本金": "corroborated"}
+
+        # Cross-case material rejected (404 CASE_MISMATCH)
+        cross = client.get(
+            f"/api/v1/cases/{second['case_id']}/graphs/assist/material-impact",
+            params={"material_id": str(m1["material_id"])},
+        )
+        assert cross.status_code == 404

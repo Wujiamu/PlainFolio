@@ -5,6 +5,9 @@
  */
 import { useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
+import { describeError } from '../api/client';
+import { graphApi } from '../api/endpoints';
+import type { GraphTemplateOut } from '../api/endpoints';
 import { entityKindLabel, relationKindLabel } from './rules';
 import { undoShortcutLabel } from '../ui/shortcuts';
 import type {
@@ -760,6 +763,100 @@ export function SourcePreviewDialog({ ws, sourceId, onClose }: {
       )}
       <div className="work-actions">
         <button type="button" onClick={onClose}>关闭</button>
+      </div>
+    </Modal>
+  );
+}
+
+export function ApplyTemplateDialog({
+  caseId,
+  graphId,
+  onApplied,
+  onClose,
+}: {
+  caseId: string;
+  graphId: string;
+  onApplied: () => Promise<void> | void;
+  onClose: () => void;
+}) {
+  const [templates, setTemplates] = useState<GraphTemplateOut[]>([]);
+  const [selectedKey, setSelectedKey] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const requestKeyRef = useRef(`tpl-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    graphApi.templates(controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        setTemplates(res.items);
+        if (res.items[0]) setSelectedKey(res.items[0].key);
+      })
+      .catch((cause: unknown) => {
+        if (!controller.signal.aborted) setError(describeError(cause));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, []);
+
+  const current = templates.find((t) => t.key === selectedKey) ?? null;
+
+  async function apply() {
+    if (!current || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await graphApi.applyTemplate(caseId, graphId, current.key, requestKeyRef.current);
+      await onApplied();
+      onClose();
+    } catch (cause: unknown) {
+      setError(describeError(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal title="套用高频案由空白骨架" onClose={onClose} className="graph-dialog-wide">
+      <p className="muted">
+        骨架全部由角色占位主体与「待核查/疑存（suspected）」关系构成，导入后可逐个替换为真实主体并补充出处。
+      </p>
+      {loading ? <p className="muted">加载模板中…</p> : null}
+      {error ? <p role="alert" className="graph-error-inline">错误：{error}</p> : null}
+      {templates.length > 0 ? (
+        <div style={{ display: 'grid', gap: 10, margin: '8px 0 12px' }}>
+          <label>
+            选择案由骨架
+            <select
+              aria-label="选择案由骨架"
+              value={selectedKey}
+              disabled={busy}
+              onChange={(e) => setSelectedKey(e.target.value)}
+            >
+              {templates.map((tpl) => (
+                <option key={tpl.key} value={tpl.key}>{tpl.title}</option>
+              ))}
+            </select>
+          </label>
+          {current ? (
+            <div style={{ padding: 10, border: '1px solid var(--line)', borderRadius: 6, fontSize: 13 }}>
+              <div><strong>{current.title}</strong></div>
+              <p className="muted" style={{ margin: '4px 0 8px' }}>{current.description}</p>
+              <div>占位主体：{current.entities.map((e) => e.name).join('、')}</div>
+              <div>占位关系（{current.relations.length} 条）：{current.relations.map((r) => r.label).join('、')}</div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      <div className="work-actions">
+        <button type="button" disabled={busy} onClick={onClose}>取消</button>
+        <button type="button" disabled={busy || loading || !current} onClick={() => void apply()}>
+          {busy ? '套用中…' : '确认套用骨架'}
+        </button>
       </div>
     </Modal>
   );

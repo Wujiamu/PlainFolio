@@ -4,11 +4,12 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
-from .. import cases, inbox
+from .. import cases, inbox, time_entries
 from ..config import load_settings
 from ..schemas import (ArchiveCaseInput, CaseMetadataInput, CaseOverview, CaseScheduleInput,
                        CreateCaseInput, CreateCaseOutput, DashboardDeadlinesOutput,
-                       DashboardOutput, ListCasesOutput, ReviewInboxDomain, ReviewInboxOutput)
+                       DashboardOutput, ListCasesOutput, ReviewInboxDomain, ReviewInboxOutput,
+                       WorkloadProjectionOutput)
 from ..errors import ErrorCode, WorkbenchError
 from .ids import uuid_of
 from .deps import Guarded, get_db
@@ -65,6 +66,15 @@ def dashboard(offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200)
 def dashboard_deadlines(session: Session = Depends(get_db)) -> DashboardDeadlinesOutput:
     """首页期限时间轴：全部未归档案件的期限，不分页（不受 /dashboard 50 条限制）。"""
     return cases.dashboard_deadlines(session)
+
+
+@router.get("/dashboard/workload", response_model=WorkloadProjectionOutput)
+def dashboard_workload(
+    month: str | None = Query(None, max_length=7),
+    session: Session = Depends(get_db),
+) -> WorkloadProjectionOutput:
+    """P2-H8: 跨案工时负荷与期限月历密度投影（只读）。"""
+    return time_entries.get_workload_projection(session, month=month)
 
 
 @router.get("/cases/{case_id}", response_model=CaseOverview)

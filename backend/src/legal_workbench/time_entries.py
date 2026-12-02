@@ -15,10 +15,12 @@ from decimal import Decimal
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from . import audit, cases, models
+from . import audit, cases, models, workload
 from .errors import ErrorCode, WorkbenchError
 from .schemas import (AddTimeEntryInput, RemoveTimeEntryInput, StartTimerInput,
-                      StopTimerInput, TimeDayOutput, TimeEntryOut, TimeSummaryRow)
+                      StopTimerInput, TimeDayOutput, TimeEntryOut, TimeSummaryRow,
+                      WorkloadCalendarDay, WorkloadCalendarItem, WorkloadCaseRow,
+                      WorkloadMonthRow, WorkloadProjectionOutput)
 
 QUARTER_HOURS = Decimal("0.25")
 QUARTER_SECONDS = 900
@@ -223,3 +225,63 @@ def day(session: Session, case_id: uuid.UUID, work_date: date) -> TimeDayOutput:
         total_hours=float(total),
         summary=[TimeSummaryRow(title=title, hours=float(hours or 0), entries=count)
                  for title, hours, count in summary_rows])
+
+
+def get_workload_projection(
+    session: Session,
+    *,
+    month: str | None = None,
+) -> WorkloadProjectionOutput:
+    """P2-H8: Aggregate case/month hours and deadline calendar density across cases."""
+    rows = session.execute(
+        select(
+            models.TimeEntry.case_id,
+            models.Case.title,
+            models.TimeEntry.work_date,
+            models.TimeEntry.hours,
+        )
+        .join(models.Case, models.Case.id == models.TimeEntry.case_id)
+        .where(
+            models.TimeEntry.removed_at.is_(None),
+            or_(
+                models.TimeEntry.source == "manual",
+                models.TimeEntry.stopped_at.is_not(None),
+            ),
+        )
+    ).all()
+    time_rows = [
+        {
+            "case_id": str(case_id),
+            "case_title": case_title or "",
+            "work_date": work_date,
+            "hours": hours,
+        }
+        for case_id, case_title, work_date, hours in rows
+    ]
+    deadline_feed = cases.dashboard_deadlines(session)
+    deadlines = [
+        {
+            "case_id": str(item.case_id),
+            "case_title": item.case_title,
+            "date": item.due,
+            "label": item.title,
+        }
+        for item in deadline_feed.items
+    ]
+    try:
+        projected = workload.build_workload_projection(time_rows, deadlines, month=month)
+    except ValueError as exc:
+        raise _err(ErrorCode.INVALID_INPUT, str(exc)) from exc
+    return WorkloadProjectionOutput(
+        by_case=[WorkloadCaseRow(**row) for row in projected["by_case"]],
+        by_month=[WorkloadMonthRow(**row) for row in projected["by_month"]],
+        calendar_days=[
+            WorkloadCalendarDay(
+                date=day["date"],
+                count=day["count"],
+                crowded=day["crowded"],
+                items=[WorkloadCalendarItem(**item) for item in day["items"]],
+            )
+            for day in projected["calendar_days"]
+        ],
+    )

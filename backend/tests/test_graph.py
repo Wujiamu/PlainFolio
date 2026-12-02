@@ -517,3 +517,75 @@ def test_revert_agent_change_restores_previous_state(db):
     assert _codes(lambda: graph.revert_change(db, GraphChangeIdInput(
         case_id=case_id, change_id=pending.id), actor="human",
         entry="local-web")) == ErrorCode.INVALID_INPUT
+
+
+def test_fund_flow_analysis_endpoint_separates_currencies_and_finds_cycles(db, client):
+    case = build_graph_case(db)
+    case_id = case["case_id"]
+    graph_id = graph.create_graph(
+        db, CreateGraphInput(case_id=case_id, title="主图"), actor="human", entry="local-web"
+    ).graphs[0].id
+    a = _find(_entity(db, case_id, name="甲公司", graph_id=graph_id).entities, "甲公司")
+    b = _find(_entity(db, case_id, name="乙公司", graph_id=graph_id).entities, "乙公司")
+    c = _find(_entity(db, case_id, name="丙公司", graph_id=graph_id).entities, "丙公司")
+    d = _find(_entity(db, case_id, name="丁公司", graph_id=graph_id).entities, "丁公司")
+
+    def _add_flow(src_id, dst_id, cents, currency):
+        graph.add_relation(
+            db,
+            AddGraphRelationInput(
+                case_id=case_id, from_entity_id=src_id, to_entity_id=dst_id,
+                kind="fund_flow", label=f"转账-{currency}", credibility="suspected",
+                attrs={"amount_cents": cents, "currency": currency},
+                graph_id=graph_id,
+            ),
+            actor="human", entry="local-web",
+        )
+
+    _add_flow(a.id, b.id, 100_000, "CNY")
+    _add_flow(b.id, c.id, 80_000, "CNY")
+    _add_flow(c.id, a.id, 50_000, "CNY")
+    _add_flow(a.id, d.id, 20_000, "USD")
+    db.rollback()
+
+    res = client.get(f"/api/v1/cases/{case_id}/graphs/fund-flows", params={"graph_id": str(graph_id)})
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert set(body["currencies"].keys()) == {"CNY", "USD"}
+    assert len(body["currencies"]["CNY"]["cycles"]) == 1
+    assert body["currencies"]["USD"]["cycles"] == []
+    assert body["total_included_edges"] == 4
+
+
+def test_graph_templates_list_and_idempotent_apply(db, client):
+    case = build_graph_case(db)
+    case_id = case["case_id"]
+    graph_id = graph.create_graph(
+        db, CreateGraphInput(case_id=case_id, title="主图"), actor="human", entry="local-web"
+    ).graphs[0].id
+    db.rollback()
+
+    listed = client.get("/api/v1/graph/templates")
+    assert listed.status_code == 200, listed.text
+    keys = [item["key"] for item in listed.json()["items"]]
+    assert "private_lending_guarantee" in keys
+
+    payload = {
+        "case_id": str(case_id),
+        "graph_id": str(graph_id),
+        "template_key": "private_lending_guarantee",
+        "request_key": "tpl-idem-1",
+    }
+    first = client.post(f"/api/v1/cases/{case_id}/graphs/{graph_id}/apply-template", json=payload)
+    assert first.status_code == 200, first.text
+    ws1 = first.json()
+    assert len(ws1["entities"]) == 4
+    assert all(r["credibility"] == "suspected" for r in ws1["relations"])
+    apply_changes = [c for c in ws1["changes"] if c["command"] == "apply_template"]
+    assert len(apply_changes) == 1
+    assert apply_changes[0]["source_kind"] == "program"
+
+    # 幂等重放不重复创建实体
+    second = client.post(f"/api/v1/cases/{case_id}/graphs/{graph_id}/apply-template", json=payload)
+    assert second.status_code == 200, second.text
+    assert len(second.json()["entities"]) == 4

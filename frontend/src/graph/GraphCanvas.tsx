@@ -13,6 +13,8 @@ import type { Edge, EdgeProps, Node, NodeProps, NodeTypes, EdgeTypes } from '@xy
 import { MarkerType } from '@xyflow/react';
 import { useEffect, useMemo } from 'react';
 import '@xyflow/react/dist/style.css';
+import { edgeLayerMatches } from './GraphLayerControl';
+import type { GraphLayerKey, InactiveLayerMode } from './GraphLayerControl';
 import { credibilityRule, entityKindLabel, relationKindLabel, roleLabel } from './rules';
 import type {
   CanvasEdge, CanvasGroup, CanvasModel, CanvasNode, CredibilityRule, GraphRules,
@@ -61,6 +63,7 @@ interface RelationData {
   curveOffset: number;
   selected: boolean;
   dimmed: boolean;
+  impact?: 'sole' | 'corroborated' | null;
   diffState: 'added' | 'changed' | null;
   onSelect: (id: string) => void;
   [key: string]: unknown;
@@ -195,7 +198,9 @@ function RelationEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition,
     });
   const rule = edgeData.rule;
   const dimmed = edgeData.dimmed;
-  const stroke = rule.stroke;
+  const impact = edgeData.impact;
+  const stroke = impact === 'sole' ? '#b3261e' : impact === 'corroborated' ? '#9c5a00' : rule.stroke;
+  const strokeWidth = impact === 'sole' ? Math.max(rule.width, 3) : rule.width;
   return (
     <>
       <path
@@ -203,11 +208,12 @@ function RelationEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition,
         d={path}
         fill="none"
         className={`graph-edge-path${selected || edgeData.selected ? ' selected' : ''}`
-          + `${dimmed ? ' dimmed' : ''}${edgeData.diffState ? ` diff-${edgeData.diffState}` : ''}`}
+          + `${dimmed ? ' dimmed' : ''}${edgeData.diffState ? ` diff-${edgeData.diffState}` : ''}`
+          + `${impact ? ` impact-${impact}` : ''}`}
         style={{
-          stroke, strokeWidth: rule.width,
+          stroke, strokeWidth,
           strokeDasharray: rule.dash || undefined,
-          opacity: dimmed ? 0.16 : 1,
+          opacity: dimmed ? 0.15 : 1,
         }}
         markerEnd={markerEnd}
       />
@@ -231,6 +237,12 @@ function RelationEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition,
             {edgeData.kindLabel}{edgeData.edge.label ? ` · ${edgeData.edge.label}` : ''}
           </span>
           <span className="graph-edge-sub">{edgeData.sourceText}</span>
+          {impact === 'sole' ? (
+            <span className="agent-badge" style={{ background: '#fde8e6', color: '#b3261e' }}>唯一依据</span>
+          ) : null}
+          {impact === 'corroborated' ? (
+            <span className="agent-badge" style={{ background: '#fff3cd', color: '#7a5b00' }}>多处佐证</span>
+          ) : null}
           {edgeData.edge.pending ? <span className="agent-badge agent-pending">Agent</span> : null}
           {!edgeData.edge.pending && edgeData.edge.accepted ? (
             <span className="agent-badge agent-accepted">Agent</span>
@@ -246,7 +258,8 @@ const edgeTypes: EdgeTypes = { graphRelation: RelationEdge };
 
 export function GraphCanvas({
   model, rules, graphId, selected, onSelect, readOnly = false, filters, highlight,
-  diff, onSaveLayout, onToggleGroup, onEditGroup, emptyHint,
+  diff, activeLayers, inactiveLayerMode = 'dim', impactByRelationId,
+  onSaveLayout, onToggleGroup, onEditGroup, emptyHint,
 }: {
   model: CanvasModel;
   rules: GraphRules;
@@ -257,6 +270,9 @@ export function GraphCanvas({
   filters?: CanvasFilters;
   highlight?: { nodeIds: Set<string>; edgeIds: Set<string> } | null;
   diff?: DiffHighlight | null;
+  activeLayers?: ReadonlySet<GraphLayerKey>;
+  inactiveLayerMode?: InactiveLayerMode;
+  impactByRelationId?: ReadonlyMap<string, 'sole' | 'corroborated'>;
   onSaveLayout?: (payload: LayoutPayload) => void;
   onToggleGroup?: (group: CanvasGroup) => void;
   onEditGroup?: (group: CanvasGroup) => void;
@@ -331,12 +347,18 @@ export function GraphCanvas({
     const visibleEdges = model.edges
       .filter((edge) => visibleIds.has(edge.source) && visibleIds.has(edge.target))
       .filter((edge) => !filters || (filters.credibility.has(edge.credibility)
-        && (filters.kind === 'all' || filters.kind === edge.kind)));
+        && (filters.kind === 'all' || filters.kind === edge.kind)))
+      .filter((edge) => !activeLayers || inactiveLayerMode !== 'hide' || edgeLayerMatches(edge, activeLayers));
     const curveOffsets = assignPairCurveOffsets(visibleEdges);
+    const hasImpact = Boolean(impactByRelationId && impactByRelationId.size > 0);
     return visibleEdges.map((edge) => {
       const curveOffset = curveOffsets.get(edge) ?? 0;
       const rule = credibilityRule(rules, edge.credibility);
-      const dimmed = Boolean(highlight && !highlight.edgeIds.has(edge.relation_id));
+      const highlightDimmed = Boolean(highlight && !highlight.edgeIds.has(edge.relation_id));
+      const layerDimmed = Boolean(activeLayers && !edgeLayerMatches(edge, activeLayers));
+      const impact = impactByRelationId?.get(edge.relation_id) ?? null;
+      const impactDimmed = hasImpact && !impact;
+      const dimmed = highlightDimmed || layerDimmed || impactDimmed;
       return {
         id: edge.id,
         source: edge.source,
@@ -349,6 +371,7 @@ export function GraphCanvas({
           curveOffset,
           selected: selected?.type === 'relation' && selected.id === edge.relation_id,
           dimmed,
+          impact,
           diffState: diff
             ? diff.addedEdges.has(edge.relation_id) ? 'added'
               : diff.changedEdges.has(edge.relation_id) ? 'changed' : null
@@ -361,7 +384,8 @@ export function GraphCanvas({
         zIndex: 1,
       } as Edge;
     });
-  }, [model.edges, rules, visibleIds, filters, highlight, diff, selected, onSelect]);
+  }, [model.edges, rules, visibleIds, filters, highlight, diff, activeLayers, inactiveLayerMode,
+    impactByRelationId, selected, onSelect]);
 
   const [nodesState, setNodes, onNodesChange] = useNodesState<Node>([]);
   useEffect(() => { setNodes(rfNodes); }, [rfNodes, setNodes]);

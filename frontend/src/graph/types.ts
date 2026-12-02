@@ -379,7 +379,8 @@ export interface GraphChange {
   seq: number;
   command: string;
   actor: Actor;
-  entry: Entry;
+  source_kind?: 'human' | 'program' | 'agent';
+  entry: Entry | string;
   diff: ChangeDiffEntry[];
   review_state: ReviewState;
   reviewed_at: string | null;

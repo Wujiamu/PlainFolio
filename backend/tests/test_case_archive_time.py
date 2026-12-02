@@ -309,3 +309,40 @@ def test_time_service_rejects_cross_case_entry(client, db):
     assert _codes(lambda: time_entries.stop_timer(
         db, StopTimerInput(case_id=uuid.UUID(second), entry_id=uuid.UUID(entry_id)))
         ) == ErrorCode.NOT_FOUND
+
+
+def test_dashboard_workload_endpoint_aggregates_hours_and_crowded_deadlines(client):
+    c1 = new_case(client, "TEST-ONLY 工时案件一")
+    c2 = new_case(client, "TEST-ONLY 工时案件二")
+    ov1 = _overview(client, c1)
+    ov2 = _overview(client, c2)
+
+    r_time1 = client.post(f"/api/v1/cases/{c1}/time/entries", json={
+        "case_id": c1, "node_title": "阅卷", "work_date": "2026-12-03", "hours": 1.5,
+    })
+    assert r_time1.status_code == 200, r_time1.text
+    r_time2 = client.post(f"/api/v1/cases/{c2}/time/entries", json={
+        "case_id": c2, "node_title": "起草", "work_date": "2026-12-03", "hours": 2.25,
+    })
+    assert r_time2.status_code == 200, r_time2.text
+
+    s1 = client.patch(f"/api/v1/cases/{c1}/schedule", json={
+        "case_id": c1, "expected_revision": ov1["revision"],
+        "deadlines": [{"title": "开庭", "due": "2026-12-15", "kind": "external", "completed": False}],
+    })
+    assert s1.status_code == 200, s1.text
+    s2 = client.patch(f"/api/v1/cases/{c2}/schedule", json={
+        "case_id": c2, "expected_revision": ov2["revision"],
+        "deadlines": [{"title": "举证截止", "due": "2026-12-15", "kind": "external", "completed": False}],
+    })
+    assert s2.status_code == 200, s2.text
+
+    res = client.get("/api/v1/dashboard/workload", params={"month": "2026-12"})
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert any(row["case_id"] == c1 and row["total_hours"] == "1.50" for row in body["by_case"])
+    assert any(row["case_id"] == c2 and row["total_hours"] == "2.25" for row in body["by_case"])
+    assert any(row["month"] == "2026-12" and row["total_hours"] == "3.75" for row in body["by_month"])
+    day = next(d for d in body["calendar_days"] if d["date"] == "2026-12-15")
+    assert day["crowded"] is True
+    assert day["count"] == 2

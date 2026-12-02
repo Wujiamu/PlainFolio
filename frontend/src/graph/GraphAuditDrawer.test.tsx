@@ -13,6 +13,7 @@ vi.mock('../api/endpoints', async () => {
       ...actual.graphAssistApi,
       audit: vi.fn(),
       cooccurrence: vi.fn(),
+      topologyAudit: vi.fn(),
     },
   };
 });
@@ -585,5 +586,53 @@ describe('InspectorPanel · 全案共现秒查', () => {
     await user.click(resetBtn);
     await screen.findByText('同段命中');
     expect(cooccurrenceMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('庭前结构洞体检默认不自动请求，点击「运行庭前体检」后触发并渲染缺口与定位回调', async () => {
+    const user = userEvent.setup();
+    const topologyMock = vi.mocked(graphAssistApi.topologyAudit);
+    topologyMock.mockResolvedValue({
+      large_fund_cents: 10_000_000,
+      findings: [
+        {
+          code: 'fund_without_basis',
+          severity: 'high',
+          title: '大额资金往来缺少基础法律关系',
+          detail: '甲公司 与 乙公司 之间存在大额资金往来 200,000.00 元，但无合同或借贷基础。',
+          entity_ids: ['ent-a', 'ent-b'],
+          relation_ids: ['rel-1'],
+          suggestion: '补充借款合同或买卖合同关系。',
+        },
+      ],
+    });
+    const onFocusSelection = vi.fn();
+
+    render(
+      <GraphAuditDrawer
+        open
+        onClose={vi.fn()}
+        caseId={CASE_ID}
+        graphId={GRAPH_ID}
+        readOnly={false}
+        onOpenSourcePreview={vi.fn()}
+        onAddOrphanEntity={vi.fn()}
+        onCreateAffiliateRelation={vi.fn()}
+        onFocusSelection={onFocusSelection}
+      />,
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: '防漏审计' });
+    await within(dialog).findByText(/共 4 份/);
+    expect(topologyMock).not.toHaveBeenCalled();
+
+    await user.click(within(dialog).getByRole('tab', { name: /庭前结构洞体检/ }));
+    expect(topologyMock).not.toHaveBeenCalled();
+
+    await user.click(within(dialog).getByRole('button', { name: '运行庭前体检' }));
+    await within(dialog).findByText(/大额资金往来缺少基础法律关系/);
+    expect(topologyMock).toHaveBeenCalledWith(CASE_ID, { graph_id: GRAPH_ID });
+
+    await user.click(within(dialog).getByRole('button', { name: '定位画布' }));
+    expect(onFocusSelection).toHaveBeenCalledWith({ type: 'relation', id: 'rel-1' });
   });
 });

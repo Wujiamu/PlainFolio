@@ -52,6 +52,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/dashboard/workload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["dashboard_workload"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cases/{case_id}": {
         parameters: {
             query?: never;
@@ -1844,6 +1860,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cases/{case_id}/graphs/assist/material-impact": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["graph_material_impact"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cases/{case_id}/graphs/assist/topology-audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["graph_topology_audit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/graph/templates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["graph_templates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cases/{case_id}/graphs/fund-flows": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["graph_fund_flows"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cases/{case_id}/graphs/{graph_id}/apply-template": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["graph_apply_template"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cases/{case_id}/graphs/assist/entity-candidates": {
         parameters: {
             query?: never;
@@ -2885,6 +2981,26 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+        };
+        /** ApplyGraphTemplateInput */
+        ApplyGraphTemplateInput: {
+            /**
+             * Case Id
+             * Format: uuid
+             */
+            case_id: string;
+            /**
+             * Graph Id
+             * Format: uuid
+             */
+            graph_id: string;
+            /** Template Key */
+            template_key: string;
+            /**
+             * Request Key
+             * @default null
+             */
+            request_key: string | null;
         };
         /**
          * ArchiveCaseInput
@@ -5228,6 +5344,82 @@ export interface components {
              */
             created_at: string;
         };
+        /** FundFlowAnalysisOutput */
+        "FundFlowAnalysisOutput-Input": {
+            /** Currencies */
+            currencies: {
+                [key: string]: components["schemas"]["FundFlowCurrencyBucket"];
+            };
+            /** Total Included Edges */
+            total_included_edges: number;
+            /** Entity Names */
+            entity_names: {
+                [key: string]: string;
+            };
+        };
+        /** FundFlowAnalysisOutput */
+        "FundFlowAnalysisOutput-Output": {
+            /** Currencies */
+            currencies: {
+                [key: string]: components["schemas"]["FundFlowCurrencyBucket"];
+            };
+            /** Total Included Edges */
+            total_included_edges: number;
+            /** Entity Names */
+            entity_names: {
+                [key: string]: string;
+            };
+        };
+        /** FundFlowCurrencyBucket */
+        FundFlowCurrencyBucket: {
+            /** Flows */
+            flows: components["schemas"]["FundFlowEdgeSummary"][];
+            /** Entity Balances */
+            entity_balances: components["schemas"]["FundFlowEntityBalance"][];
+            /** Cycles */
+            cycles: components["schemas"]["FundFlowCycle"][];
+            /** Unpriced Edge Ids */
+            unpriced_edge_ids: string[];
+        };
+        /** FundFlowCycle */
+        FundFlowCycle: {
+            /** Path */
+            path: string[];
+            /** Min Edge Cents */
+            min_edge_cents: number;
+        };
+        /** FundFlowEdgeSummary */
+        FundFlowEdgeSummary: {
+            /** From Id */
+            from_id: string;
+            /** To Id */
+            to_id: string;
+            /** Total Cents */
+            total_cents: number;
+            /** Edge Ids */
+            edge_ids: string[];
+            /** Count */
+            count: number;
+        };
+        /** FundFlowEntityBalance */
+        FundFlowEntityBalance: {
+            /** Entity Id */
+            entity_id: string;
+            /** Inflow Cents */
+            inflow_cents: number;
+            /** Outflow Cents */
+            outflow_cents: number;
+            /** Net Cents */
+            net_cents: number;
+        };
+        /** FundFlowQuery */
+        FundFlowQuery: {
+            /**
+             * Graph Id
+             * @default null
+             */
+            graph_id: string | null;
+        };
         /** GetAnalysisInput */
         GetAnalysisInput: {
             /**
@@ -5485,6 +5677,12 @@ export interface components {
              * @enum {string}
              */
             actor: "human" | "agent";
+            /**
+             * Source Kind
+             * @default human
+             * @enum {string}
+             */
+            source_kind: "human" | "program" | "agent";
             /** Entry */
             entry: string;
             /** Diff */
@@ -5729,6 +5927,55 @@ export interface components {
          * @description GET /graph/rules takes no input; placeholder for the protocol generator.
          */
         GraphRulesQuery: Record<string, never>;
+        /** GraphTemplateEntityOut */
+        GraphTemplateEntityOut: {
+            /** Temp Id */
+            temp_id: string;
+            /** Name */
+            name: string;
+            /** Kind */
+            kind: string;
+            /** Role */
+            role: string;
+        };
+        /** GraphTemplateListOutput */
+        "GraphTemplateListOutput-Input": {
+            /** Items */
+            items: components["schemas"]["GraphTemplateOut"][];
+        };
+        /** GraphTemplateListOutput */
+        "GraphTemplateListOutput-Output": {
+            /** Items */
+            items: components["schemas"]["GraphTemplateOut"][];
+        };
+        /** GraphTemplateOut */
+        GraphTemplateOut: {
+            /** Key */
+            key: string;
+            /** Title */
+            title: string;
+            /** Description */
+            description: string;
+            /** Entities */
+            entities: components["schemas"]["GraphTemplateEntityOut"][];
+            /** Relations */
+            relations: components["schemas"]["GraphTemplateRelationOut"][];
+        };
+        /** GraphTemplateRelationOut */
+        GraphTemplateRelationOut: {
+            /** From Temp Id */
+            from_temp_id: string;
+            /** To Temp Id */
+            to_temp_id: string;
+            /** Kind */
+            kind: string;
+            /** Label */
+            label: string;
+            /** Credibility */
+            credibility: string;
+        };
+        /** GraphTemplatesQuery */
+        GraphTemplatesQuery: Record<string, never>;
         /** GraphWorkspace */
         "GraphWorkspace-Input": {
             /**
@@ -6443,6 +6690,70 @@ export interface components {
             name: string;
             /** Match Terms */
             match_terms: string[];
+        };
+        /** MaterialImpactEdge */
+        MaterialImpactEdge: {
+            /**
+             * Relation Id
+             * Format: uuid
+             */
+            relation_id: string;
+            /**
+             * From Entity Id
+             * Format: uuid
+             */
+            from_entity_id: string;
+            /**
+             * To Entity Id
+             * Format: uuid
+             */
+            to_entity_id: string;
+            /** From Name */
+            from_name: string;
+            /** To Name */
+            to_name: string;
+            /** Kind */
+            kind: string;
+            /** Label */
+            label: string;
+            /** Credibility */
+            credibility: string;
+            /**
+             * Dependency
+             * @enum {string}
+             */
+            dependency: "sole" | "corroborated";
+            /** Other Source Count */
+            other_source_count: number;
+        };
+        /** MaterialImpactOutput */
+        MaterialImpactOutput: {
+            /** Target Material Ids */
+            target_material_ids: string[];
+            /** Sole Count */
+            sole_count: number;
+            /** Corroborated Count */
+            corroborated_count: number;
+            /** Edges */
+            edges: components["schemas"]["MaterialImpactEdge"][];
+        };
+        /** MaterialImpactQuery */
+        MaterialImpactQuery: {
+            /**
+             * Material Id
+             * @default null
+             */
+            material_id: string | null;
+            /**
+             * Evidence Item Id
+             * @default null
+             */
+            evidence_item_id: string | null;
+            /**
+             * Graph Id
+             * @default null
+             */
+            graph_id: string | null;
         };
         /** MaterialSummary */
         MaterialSummary: {
@@ -8375,6 +8686,46 @@ export interface components {
             /** Entries */
             entries: number;
         };
+        /** TopologyAuditOutput */
+        TopologyAuditOutput: {
+            /** Large Fund Cents */
+            large_fund_cents: number;
+            /** Findings */
+            findings: components["schemas"]["TopologyFindingOut"][];
+        };
+        /** TopologyAuditQuery */
+        TopologyAuditQuery: {
+            /**
+             * Graph Id
+             * @default null
+             */
+            graph_id: string | null;
+            /**
+             * Large Fund Cents
+             * @default 10000000
+             */
+            large_fund_cents: number;
+        };
+        /** TopologyFindingOut */
+        TopologyFindingOut: {
+            /** Code */
+            code: string;
+            /**
+             * Severity
+             * @enum {string}
+             */
+            severity: "high" | "medium" | "info";
+            /** Title */
+            title: string;
+            /** Detail */
+            detail: string;
+            /** Entity Ids */
+            entity_ids: string[];
+            /** Relation Ids */
+            relation_ids: string[];
+            /** Suggestion */
+            suggestion: string;
+        };
         /** UnlinkInput */
         UnlinkInput: {
             /**
@@ -8652,6 +9003,72 @@ export interface components {
             collapsed: boolean;
             /** Entity Ids */
             entity_ids?: string[];
+        };
+        /** WorkloadCalendarDay */
+        WorkloadCalendarDay: {
+            /** Date */
+            date: string;
+            /** Count */
+            count: number;
+            /** Crowded */
+            crowded: boolean;
+            /** Items */
+            items: components["schemas"]["WorkloadCalendarItem"][];
+        };
+        /** WorkloadCalendarItem */
+        WorkloadCalendarItem: {
+            /** Case Id */
+            case_id: string;
+            /** Case Title */
+            case_title: string;
+            /** Label */
+            label: string;
+        };
+        /** WorkloadCaseRow */
+        WorkloadCaseRow: {
+            /** Case Id */
+            case_id: string;
+            /** Case Title */
+            case_title: string;
+            /** Total Hours */
+            total_hours: string;
+            /** Entry Count */
+            entry_count: number;
+        };
+        /** WorkloadMonthRow */
+        WorkloadMonthRow: {
+            /** Month */
+            month: string;
+            /** Total Hours */
+            total_hours: string;
+            /** Entry Count */
+            entry_count: number;
+        };
+        /** WorkloadProjectionOutput */
+        "WorkloadProjectionOutput-Input": {
+            /** By Case */
+            by_case: components["schemas"]["WorkloadCaseRow"][];
+            /** By Month */
+            by_month: components["schemas"]["WorkloadMonthRow"][];
+            /** Calendar Days */
+            calendar_days: components["schemas"]["WorkloadCalendarDay"][];
+        };
+        /** WorkloadProjectionOutput */
+        "WorkloadProjectionOutput-Output": {
+            /** By Case */
+            by_case: components["schemas"]["WorkloadCaseRow"][];
+            /** By Month */
+            by_month: components["schemas"]["WorkloadMonthRow"][];
+            /** Calendar Days */
+            calendar_days: components["schemas"]["WorkloadCalendarDay"][];
+        };
+        /** WorkloadQuery */
+        WorkloadQuery: {
+            /**
+             * Month
+             * @default null
+             */
+            month: string | null;
         };
     };
     responses: never;
@@ -8950,6 +9367,91 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DashboardDeadlinesOutput"];
+                };
+            };
+            /** @description Structured error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    dashboard_workload: {
+        parameters: {
+            query?: {
+                month?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkloadProjectionOutput-Output"];
                 };
             };
             /** @description Structured error */
@@ -19242,6 +19744,445 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GraphAuditOutput-Output"];
+                };
+            };
+            /** @description Structured error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    graph_material_impact: {
+        parameters: {
+            query?: {
+                material_id?: string | null;
+                evidence_item_id?: string | null;
+                graph_id?: string | null;
+            };
+            header?: never;
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MaterialImpactOutput"];
+                };
+            };
+            /** @description Structured error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    graph_topology_audit: {
+        parameters: {
+            query?: {
+                graph_id?: string | null;
+                large_fund_cents?: number;
+            };
+            header?: never;
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TopologyAuditOutput"];
+                };
+            };
+            /** @description Structured error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    graph_templates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GraphTemplateListOutput-Output"];
+                };
+            };
+            /** @description Structured error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    graph_fund_flows: {
+        parameters: {
+            query?: {
+                graph_id?: string | null;
+            };
+            header?: never;
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FundFlowAnalysisOutput-Output"];
+                };
+            };
+            /** @description Structured error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    graph_apply_template: {
+        parameters: {
+            query?: never;
+            header: {
+                Origin: string;
+            };
+            path: {
+                case_id: string;
+                graph_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApplyGraphTemplateInput"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GraphWorkspace-Output"];
                 };
             };
             /** @description Structured error */

@@ -188,7 +188,7 @@ describe('SendToGraphDialog', () => {
       last_change_id: 'chg-1',
       changes: [{
         id: 'chg-1', case_id: CASE_ID, seq: 3, command: 'add_relation',
-        actor: 'human', entry: 'local-web',
+        actor: 'human', source_kind: 'human', entry: 'local-web',
         diff: [{ target: 'relation', id: 'rel-new', before: null, after: { id: 'rel-new' }, before_rev: null, after_rev: 0 }],
         review_state: 'none', reviewed_at: null, reverted_by: null, created_at: '2026-11-22T00:00:00Z',
       }],
@@ -409,7 +409,7 @@ describe('SendToGraphDialog', () => {
       last_change_id: 'chg-r',
       changes: [{
         id: 'chg-r', case_id: CASE_ID, seq: 3, command: 'add_relation',
-        actor: 'human', entry: 'local-web',
+        actor: 'human', source_kind: 'human', entry: 'local-web',
         diff: [{ target: 'relation', id: 'rel-resume', before: null, after: { id: 'rel-resume' }, before_rev: null, after_rev: 0 }],
         review_state: 'none', reviewed_at: null, reverted_by: null, created_at: '2026-11-22T00:00:00Z',
       }],

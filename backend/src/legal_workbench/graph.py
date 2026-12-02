@@ -27,20 +27,22 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Iterable
+from typing import Any, Iterable, Literal
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from . import audit, cases, domain_changes, evidence_catalog, graph_rules, models
+from . import audit, cases, domain_changes, evidence_catalog, fund_flow, graph_rules, graph_templates, models
 from .errors import ErrorCode, WorkbenchError
 from .schemas import (
     AddAliasInput, AddConsentInput, AddEntityInput, AddGraphRelationInput, AddSourceInput,
-    AddToGraphInput, AliasOut, ConsentOut, CreateGraphInput, CreateSnapshotInput,
-    EntityChanges, EntityOut, EntityRevisionInput, GraphAcceptAllInput, GraphChangeIdInput,
-    GraphChangeOut, GraphChanges, GraphDiffEntry, GraphEdgeOut, GraphGroupOut, GraphNodeOut,
-    GraphOut, GraphRevisionInput, GraphWorkspace, RelationAttrs,
-    RelationChanges, RelationOut, RelationRevisionInput, RemoveAliasInput,
+    AddToGraphInput, AliasOut, ApplyGraphTemplateInput, ConsentOut, CreateGraphInput,
+    CreateSnapshotInput, EntityChanges, EntityOut, EntityRevisionInput, FundFlowAnalysisOutput,
+    FundFlowCurrencyBucket, FundFlowCycle, FundFlowEdgeSummary, FundFlowEntityBalance,
+    GraphAcceptAllInput, GraphChangeIdInput, GraphChangeOut, GraphChanges, GraphDiffEntry,
+    GraphEdgeOut, GraphGroupOut, GraphNodeOut, GraphOut, GraphRevisionInput, GraphTemplateEntityOut,
+    GraphTemplateListOutput, GraphTemplateOut, GraphTemplateRelationOut, GraphWorkspace,
+    RelationAttrs, RelationChanges, RelationOut, RelationRevisionInput, RemoveAliasInput,
     RemoveFromGraphInput, RemoveGroupInput, RemoveSourceInput, RemovalImpactOut,
     RestoreSnapshotInput, SaveLayoutInput, SetNodeGroupInput, SnapshotDiffEntry,
     SnapshotDiffOut, SnapshotLabelDrift, SnapshotOut, SourceOut, UpdateEntityInput,
@@ -265,9 +267,18 @@ def _consent_out(row: models.SnapshotConsent) -> ConsentOut:
     )
 
 
+def _derive_source_kind(actor: str, entry: str, command: str) -> Literal["human", "program", "agent"]:
+    if actor == "agent":
+        return "agent"
+    if entry.startswith("program:") or command in ("apply_template", "import_table"):
+        return "program"
+    return "human"
+
+
 def _change_out(row: models.GraphChange) -> GraphChangeOut:
     return GraphChangeOut(
         id=row.id, case_id=row.case_id, seq=row.seq, command=row.command, actor=row.actor,
+        source_kind=_derive_source_kind(row.actor, row.entry, row.command),
         entry=row.entry, diff=[GraphDiffEntry(**item) for item in row.diff],
         review_state=row.review_state, reviewed_at=row.reviewed_at,
         reverted_by=row.reverted_by, created_at=row.created_at,
@@ -2687,3 +2698,184 @@ def _revert_guard(session: Session, case_id: uuid.UUID, item: dict[str, Any]) ->
     dict_of = _graph_dict if target == "graph" else _group_dict
     if before is not None and not _matches_after(dict_of(row), item):
         raise _err(ErrorCode.CONFLICT, "对象已被后续修改，无法撤回，请人工处理")
+
+
+def get_fund_flow_analysis(
+    session: Session,
+    case_id: uuid.UUID,
+    *,
+    graph_id: uuid.UUID | None = None,
+) -> FundFlowAnalysisOutput:
+    """P2-H2: Aggregate fund-flow net flows and cycles for a case or a specific graph."""
+    _case_or_error(session, case_id)
+    edge_filter: set[uuid.UUID] | None = None
+    if graph_id is not None:
+        _graph_or_error(session, case_id, graph_id)
+        edge_filter = set(
+            session.execute(
+                select(models.RelationGraphEdge.relation_id).where(
+                    models.RelationGraphEdge.case_id == case_id,
+                    models.RelationGraphEdge.graph_id == graph_id,
+                )
+            ).scalars().all()
+        )
+    entities = session.execute(
+        select(models.CaseEntity).where(
+            models.CaseEntity.case_id == case_id,
+            models.CaseEntity.removed_at.is_(None),
+        )
+    ).scalars().all()
+    entity_names = {str(row.id): row.name for row in entities}
+
+    relations = session.execute(
+        select(models.CaseRelation).where(
+            models.CaseRelation.case_id == case_id,
+            models.CaseRelation.removed_at.is_(None),
+        )
+    ).scalars().all()
+    edge_inputs: list[dict[str, Any]] = []
+    for row in relations:
+        if edge_filter is not None and row.id not in edge_filter:
+            continue
+        attrs = row.attrs or {}
+        edge_inputs.append({
+            "id": str(row.id),
+            "from_id": str(row.from_entity_id),
+            "to_id": str(row.to_entity_id),
+            "kind": row.kind,
+            "credibility": row.credibility,
+            "amount_cents": attrs.get("amount_cents"),
+            "currency": attrs.get("currency"),
+        })
+
+    result = fund_flow.analyze_fund_flows(edge_inputs)
+    currencies = {
+        code: FundFlowCurrencyBucket(
+            flows=[FundFlowEdgeSummary(**item) for item in bucket["flows"]],
+            entity_balances=[FundFlowEntityBalance(**item) for item in bucket["entity_balances"]],
+            cycles=[FundFlowCycle(**item) for item in bucket["cycles"]],
+            unpriced_edge_ids=list(bucket["unpriced_edge_ids"]),
+        )
+        for code, bucket in result["currencies"].items()
+    }
+    return FundFlowAnalysisOutput(
+        currencies=currencies,
+        total_included_edges=result["total_included_edges"],
+        entity_names=entity_names,
+    )
+
+
+def list_templates() -> GraphTemplateListOutput:
+    """Return all built-in cause-of-action blank skeletons (P2-G5)."""
+    items = []
+    for tpl in graph_templates.list_graph_templates():
+        items.append(GraphTemplateOut(
+            key=tpl["key"],
+            title=tpl["title"],
+            description=tpl["description"],
+            entities=[GraphTemplateEntityOut(**e) for e in tpl["entities"]],
+            relations=[GraphTemplateRelationOut(**r) for r in tpl["relations"]],
+        ))
+    return GraphTemplateListOutput(items=items)
+
+
+def apply_template(
+    session: Session,
+    payload: ApplyGraphTemplateInput,
+    *,
+    actor: str = "human",
+    entry: str = "program:template",
+) -> GraphWorkspace:
+    """P2-G5: Idempotently instantiate a blank role skeleton onto a graph."""
+    tpl = graph_templates.get_graph_template(payload.template_key)
+    if tpl is None:
+        raise _err(ErrorCode.INVALID_INPUT, f"未知的案由骨架模板：{payload.template_key}")
+    _begin(session, payload.case_id, actor, entry, "apply_template")
+    _graph_or_error(session, payload.case_id, payload.graph_id)
+
+    req_key = (payload.request_key or "").strip() or None
+    if req_key is not None and tpl["entities"]:
+        sentinel_key = f"{req_key}:e:{tpl['entities'][0]['temp_id']}"
+        existing = session.execute(
+            select(models.CaseEntity).where(
+                models.CaseEntity.case_id == payload.case_id,
+                models.CaseEntity.request_key == sentinel_key,
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            return _finish(session, payload.case_id)
+
+    timestamp = _now()
+    diff: list[dict[str, Any]] = []
+    temp_to_entity_id: dict[str, uuid.UUID] = {}
+
+    for idx, ent_spec in enumerate(tpl["entities"]):
+        ent_id = uuid.uuid4()
+        ent_req_key = f"{req_key}:e:{ent_spec['temp_id']}" if req_key else None
+        ent_row = models.CaseEntity(
+            id=ent_id,
+            case_id=payload.case_id,
+            kind=ent_spec["kind"],
+            name=ent_spec["name"],
+            roles=[ent_spec["role"]],
+            note=f"骨架占位：{tpl['title']}",
+            created_by=actor,
+            updated_by=actor,
+            request_key=ent_req_key,
+            removed_at=None,
+            revision=0,
+            created_at=timestamp,
+            updated_at=timestamp,
+        )
+        session.add(ent_row)
+        session.flush()
+        temp_to_entity_id[ent_spec["temp_id"]] = ent_id
+        diff.append(_diff("entity", ent_row.id, None, _entity_dict(ent_row)))
+
+        node_row = models.RelationGraphNode(
+            id=uuid.uuid4(),
+            case_id=payload.case_id,
+            graph_id=payload.graph_id,
+            entity_id=ent_id,
+            group_id=None,
+            x=120.0 + (idx % 2) * 320.0,
+            y=120.0 + (idx // 2) * 200.0,
+            revision=0,
+            created_at=timestamp,
+            updated_at=timestamp,
+        )
+        session.add(node_row)
+        session.flush()
+        diff.append(_diff("graph_node", node_row.id, None, _node_dict(node_row)))
+
+    for idx, rel_spec in enumerate(tpl["relations"]):
+        rel_id = uuid.uuid4()
+        rel_req_key = f"{req_key}:r:{idx}" if req_key else None
+        rel_row = models.CaseRelation(
+            id=rel_id,
+            case_id=payload.case_id,
+            from_entity_id=temp_to_entity_id[rel_spec["from_temp_id"]],
+            to_entity_id=temp_to_entity_id[rel_spec["to_temp_id"]],
+            directed=True,
+            kind=rel_spec["kind"],
+            label=rel_spec["label"],
+            credibility=rel_spec["credibility"],
+            attrs={},
+            note=f"骨架占位：{tpl['title']}",
+            created_by=actor,
+            updated_by=actor,
+            request_key=rel_req_key,
+            removed_at=None,
+            revision=0,
+            created_at=timestamp,
+            updated_at=timestamp,
+        )
+        session.add(rel_row)
+        session.flush()
+        diff.append(_diff("relation", rel_row.id, None, _relation_dict(rel_row)))
+        _ensure_edge(session, payload.case_id, payload.graph_id, rel_row.id, diff)
+
+    change = _record(session, payload.case_id, "apply_template", actor, entry, diff)
+    # 沿用既有 ck_audit_events_op 白名单（零迁移约束），GraphChange.command 仍精确记录 apply_template。
+    _audit(session, "add_to_graph", payload.case_id, payload.graph_id)
+    return _finish(session, payload.case_id, change.id, notice=f"已套用骨架：{tpl['title']}")

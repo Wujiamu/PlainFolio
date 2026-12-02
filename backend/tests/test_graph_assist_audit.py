@@ -695,3 +695,41 @@ def test_ac12_excludes_citizen_id_and_preserves_long_branch_orgs(db):
     orphan_names = {o.name for o in audit.orphan_orgs}
     assert "中国农业银行股份有限公司上海市浦东新区支行" in orphan_names
     assert "甲科技有限公司上海分公司" in orphan_names
+
+
+def test_topology_audit_endpoint_detects_fund_without_basis_and_isolated_entity(db, client):
+    from legal_workbench import graph
+    from legal_workbench.schemas import AddEntityInput, AddGraphRelationInput, CreateGraphInput
+    from .graph_factories import build_graph_case
+
+    case = build_graph_case(db)
+    case_id = case["case_id"]
+    graph_id = graph.create_graph(
+        db, CreateGraphInput(case_id=case_id, title="主图"), actor="human", entry="local-web"
+    ).graphs[0].id
+
+    ws = graph.add_entity(db, AddEntityInput(case_id=case_id, name="付款方甲", kind="org", graph_id=graph_id), actor="human", entry="local-web")
+    a_id = [e.id for e in ws.entities if e.name == "付款方甲"][0]
+    ws = graph.add_entity(db, AddEntityInput(case_id=case_id, name="收款方乙", kind="org", graph_id=graph_id), actor="human", entry="local-web")
+    b_id = [e.id for e in ws.entities if e.name == "收款方乙"][0]
+    graph.add_entity(db, AddEntityInput(case_id=case_id, name="孤立丙", kind="person", graph_id=graph_id), actor="human", entry="local-web")
+    graph.add_relation(
+        db,
+        AddGraphRelationInput(
+            case_id=case_id, from_entity_id=a_id, to_entity_id=b_id,
+            kind="fund_flow", label="大额转账", credibility="suspected",
+            attrs={"amount_cents": 20_000_000, "currency": "CNY"},
+            graph_id=graph_id,
+        ),
+        actor="human", entry="local-web",
+    )
+    db.rollback()
+
+    res = client.get(
+        f"/api/v1/cases/{case_id}/graphs/assist/topology-audit",
+        params={"graph_id": str(graph_id)},
+    )
+    assert res.status_code == 200, res.text
+    codes = {f["code"] for f in res.json()["findings"]}
+    assert "fund_without_basis" in codes
+    assert "isolated_entity" in codes

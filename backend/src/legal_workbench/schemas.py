@@ -1206,6 +1206,7 @@ class GraphChangeOut(Contract):
     seq: int
     command: str
     actor: GraphActor
+    source_kind: Literal["human", "program", "agent"] = "human"
     entry: str
     diff: list[GraphDiffEntry]
     review_state: ProgressReviewState
@@ -1963,3 +1964,115 @@ class FileVersionDiffOutput(Contract):
     right: FileVersionDiffSideOut
     summary: DiffSummaryOut
     blocks: list[DiffBlockOut]
+
+
+# --- 资金流向专项分析 / 工时期限投影 / 案由骨架（Wave 2 · Part 2） -----------
+
+class FundFlowQuery(Contract):
+    graph_id: UUID | None = None
+
+
+class FundFlowEdgeSummary(Contract):
+    from_id: str
+    to_id: str
+    total_cents: int
+    edge_ids: list[str]
+    count: int
+
+
+class FundFlowEntityBalance(Contract):
+    entity_id: str
+    inflow_cents: int
+    outflow_cents: int
+    net_cents: int
+
+
+class FundFlowCycle(Contract):
+    path: list[str]
+    min_edge_cents: int
+
+
+class FundFlowCurrencyBucket(Contract):
+    flows: list[FundFlowEdgeSummary]
+    entity_balances: list[FundFlowEntityBalance]
+    cycles: list[FundFlowCycle]
+    unpriced_edge_ids: list[str]
+
+
+class FundFlowAnalysisOutput(Contract):
+    currencies: dict[str, FundFlowCurrencyBucket]
+    total_included_edges: int
+    entity_names: dict[str, str]
+
+
+class WorkloadQuery(Contract):
+    month: str | None = Field(default=None, max_length=7)
+
+
+class WorkloadCaseRow(Contract):
+    case_id: str
+    case_title: str
+    total_hours: str
+    entry_count: int
+
+
+class WorkloadMonthRow(Contract):
+    month: str
+    total_hours: str
+    entry_count: int
+
+
+class WorkloadCalendarItem(Contract):
+    case_id: str
+    case_title: str
+    label: str
+
+
+class WorkloadCalendarDay(Contract):
+    date: str
+    count: int
+    crowded: bool
+    items: list[WorkloadCalendarItem]
+
+
+class WorkloadProjectionOutput(Contract):
+    by_case: list[WorkloadCaseRow]
+    by_month: list[WorkloadMonthRow]
+    calendar_days: list[WorkloadCalendarDay]
+
+
+class GraphTemplatesQuery(Contract):
+    pass
+
+
+class GraphTemplateEntityOut(Contract):
+    temp_id: str
+    name: str
+    kind: str
+    role: str
+
+
+class GraphTemplateRelationOut(Contract):
+    from_temp_id: str
+    to_temp_id: str
+    kind: str
+    label: str
+    credibility: str
+
+
+class GraphTemplateOut(Contract):
+    key: str
+    title: str
+    description: str
+    entities: list[GraphTemplateEntityOut]
+    relations: list[GraphTemplateRelationOut]
+
+
+class GraphTemplateListOutput(Contract):
+    items: list[GraphTemplateOut]
+
+
+class ApplyGraphTemplateInput(CaseInput):
+    graph_id: UUID
+    template_key: str = Field(min_length=1, max_length=80)
+    request_key: str | None = Field(default=None, max_length=120)

@@ -7,10 +7,16 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { describeError } from '../api/client';
 import { graphAssistApi } from '../api/endpoints';
-import type { GraphAuditOut, Schemas } from '../api/endpoints';
+import type { GraphAuditOut, Schemas, TopologyAuditOut } from '../api/endpoints';
 import { COVERAGE_STATUSES } from '../components/CoverageMatrix';
 
-type AuditTabKey = 'coverage' | 'orphans' | 'bridges';
+type AuditTabKey = 'coverage' | 'orphans' | 'bridges' | 'topology';
+
+const TOPOLOGY_SEVERITY_LABEL: Record<'high' | 'medium' | 'info', string> = {
+  high: '高风险',
+  medium: '中风险',
+  info: '提示',
+};
 
 const IDENTIFIER_KIND_LABEL: Record<Schemas['IdentifierBridge']['kind'], string> = {
   cn_mobile: '手机号',
@@ -45,6 +51,7 @@ export interface GraphAuditDrawerProps {
     label: string;
     segmentIds: string[];
   }) => void;
+  onFocusSelection?: (selection: { type: 'entity' | 'relation'; id: string }) => void;
   refreshToken?: number;
 }
 
@@ -62,6 +69,7 @@ function GraphAuditDrawerInner({
   onOpenSourcePreview,
   onAddOrphanEntity,
   onCreateAffiliateRelation,
+  onFocusSelection,
   refreshToken = 0,
 }: GraphAuditDrawerProps) {
   const baseId = useId();
@@ -75,6 +83,7 @@ function GraphAuditDrawerInner({
     coverage: null,
     orphans: null,
     bridges: null,
+    topology: null,
   });
 
   const [activeTab, setActiveTab] = useState<AuditTabKey>('coverage');
@@ -82,6 +91,28 @@ function GraphAuditDrawerInner({
   const [addingOrg, setAddingOrg] = useState<string | null>(null);
   const [actionError, setActionError] = useState('');
   const [actionNotice, setActionNotice] = useState('');
+  const [topologyData, setTopologyData] = useState<TopologyAuditOut | null>(null);
+  const [topologyLoading, setTopologyLoading] = useState(false);
+  const [topologyError, setTopologyError] = useState('');
+
+  async function runTopologyAudit() {
+    if (topologyLoading) return;
+    const startScope = scopeKey;
+    setTopologyLoading(true);
+    setTopologyError('');
+    try {
+      const out = await graphAssistApi.topologyAudit(caseId, graphId ? { graph_id: graphId } : undefined);
+      if (!mountedRef.current || activeScopeRef.current !== startScope) return;
+      setTopologyData(out);
+    } catch (cause) {
+      if (!mountedRef.current || activeScopeRef.current !== startScope) return;
+      setTopologyError(describeError(cause));
+    } finally {
+      if (mountedRef.current && activeScopeRef.current === startScope) {
+        setTopologyLoading(false);
+      }
+    }
+  }
 
   const [auditState, setAuditState] = useState<{
     scopeKey: string;
@@ -157,10 +188,11 @@ function GraphAuditDrawerInner({
     { key: 'coverage', label: `覆盖缺口（${gapMaterials.length}）` },
     { key: 'orphans', label: `孤儿机构（${audit?.orphan_orgs.length ?? 0}）` },
     { key: 'bridges', label: `强指纹碰撞（${audit?.identifier_bridges.length ?? 0}）` },
+    { key: 'topology', label: `庭前结构洞体检${topologyData ? `（${topologyData.findings.length}）` : ''}` },
   ];
 
   function handleTabKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    const order: AuditTabKey[] = ['coverage', 'orphans', 'bridges'];
+    const order: AuditTabKey[] = ['coverage', 'orphans', 'bridges', 'topology'];
     const currentIndex = order.indexOf(activeTab);
     let nextIndex = -1;
     if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % order.length;
@@ -610,6 +642,77 @@ function GraphAuditDrawerInner({
                       </li>
                     );
                   })}
+                </ul>
+              )}
+            </div>
+
+            <div
+              role="tabpanel"
+              id={`${baseId}-panel-topology`}
+              aria-labelledby={`${baseId}-tab-topology`}
+              hidden={activeTab !== 'topology'}
+            >
+              <div className="graph-audit-card-head" style={{ marginBottom: 10 }}>
+                <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>
+                  按确定性图拓扑规则检查大额无基础依据、契约无履约线索、担保无出处与孤立主体（按需手动执行，不常驻告警）。
+                </p>
+                <button
+                  type="button"
+                  disabled={topologyLoading}
+                  onClick={() => void runTopologyAudit()}
+                >
+                  {topologyLoading ? '体检中…' : topologyData ? '重新运行庭前体检' : '运行庭前体检'}
+                </button>
+              </div>
+              {topologyError ? (
+                <p role="alert" className="graph-error-inline">错误：{topologyError}</p>
+              ) : null}
+              {!topologyData ? (
+                <p className="muted">点击「运行庭前体检」开始检查当前关系图拓扑结构洞。</p>
+              ) : topologyData.findings.length === 0 ? (
+                <p className="muted">当前关系图未发现大额无契约基础、缺出处担保或孤立主体等结构洞。</p>
+              ) : (
+                <ul className="graph-audit-cards">
+                  {topologyData.findings.map((finding, idx) => (
+                    <li key={`${finding.code}-${idx}`} className="graph-audit-card">
+                      <div className="graph-audit-card-head">
+                        <div>
+                          <strong>
+                            [{TOPOLOGY_SEVERITY_LABEL[finding.severity] ?? finding.severity}] {finding.title}
+                          </strong>
+                          <p style={{ margin: '4px 0', fontSize: 12.5 }}>{finding.detail}</p>
+                          <p className="muted" style={{ margin: 0, fontSize: 12 }}>建议：{finding.suggestion}</p>
+                        </div>
+                        <div className="graph-form-actions">
+                          {onFocusSelection && (finding.relation_ids[0] || finding.entity_ids[0]) ? (
+                            <button
+                              type="button"
+                              onClick={() => onFocusSelection(
+                                finding.relation_ids[0]
+                                  ? { type: 'relation', id: finding.relation_ids[0] }
+                                  : { type: 'entity', id: finding.entity_ids[0] },
+                              )}
+                            >
+                              定位画布
+                            </button>
+                          ) : null}
+                          {!readOnly && finding.entity_ids.length >= 2 && finding.relation_ids.length === 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => onCreateAffiliateRelation({
+                                fromEntityId: finding.entity_ids[0],
+                                toEntityId: finding.entity_ids[1],
+                                label: finding.title,
+                                segmentIds: [],
+                              })}
+                            >
+                              补录关系
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    </li>
+                  ))}
                 </ul>
               )}
             </div>

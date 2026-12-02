@@ -9,6 +9,7 @@ import type {
 } from '../api/endpoints';
 import { AppBrand, ThemeSwitcher } from '../components/BrandMark';
 import { deadlineKind, DeadlineTimeline } from '../components/DeadlineTimeline';
+import { WorkloadDashboardPanel } from '../components/WorkloadDashboardPanel';
 import { WORK_STATUS_OPTIONS, workStatusLabel } from '../ui/caseStatus';
 import { Button, EmptyState, ErrorState, LoadingState } from '../ui/primitives';
 import { shanghaiToday } from '../ui/time';
@@ -440,6 +441,7 @@ export function CasesPage() {
           <Button variant="quiet" disabled={offset + PAGE_SIZE >= page.total} onClick={() => setOffset(offset + PAGE_SIZE)}>下一页</Button>
         </div> : null}</footer>
       </section> : !error ? <LoadingState /> : null}
+      <WorkloadDashboardPanel />
     </main>
     <dialog ref={dialog} className="work-dialog work-dialog-wide" aria-labelledby="new-case-heading"
             onCancel={(event) => { if (busy) event.preventDefault(); }}>
