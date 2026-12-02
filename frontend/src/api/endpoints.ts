@@ -39,6 +39,11 @@ export type CaseWorkStatus = Schemas['CaseSummary']['work_status'];
 export type CaseSortBy = 'next_due' | 'created_at' | 'case_number' | 'work_status' | 'title';
 export type CaseSortDir = 'asc' | 'desc';
 export type CaseDeadlineFilter = 'all' | 'overdue' | 'due_soon' | 'has_open';
+export type ReviewInboxDomain = Schemas['ReviewInboxItem']['domain'];
+export type ReviewInboxItem = Schemas['ReviewInboxItem'];
+export type ReviewInboxOutput = Schemas['ReviewInboxOutput'];
+export type FileVersionSummary = Schemas['FileVersionSummary'];
+export type FileVersionDiffOutput = Schemas['FileVersionDiffOutput-Output'];
 
 export interface CaseListFilters {
   q?: string;
@@ -107,6 +112,13 @@ export const casesApi = {
   unarchive: (caseId: string, expectedRevision: number) =>
     api.post<CaseOverview>(`/api/v1/cases/${caseId}/unarchive`,
       { case_id: caseId, expected_revision: expectedRevision }),
+  reviewInbox: (
+    caseId: string,
+    params?: { domain?: ReviewInboxDomain; offset?: number; limit?: number },
+    signal?: AbortSignal,
+  ) =>
+    api.get<ReviewInboxOutput>(
+      `/api/v1/cases/${caseId}/review-inbox${query(params ?? {})}`, signal),
 };
 
 /** 模块开关（Phase 1）：本机启用了哪些可选功能面，前端据此隐藏入口。 */
@@ -185,6 +197,15 @@ export const materialsApi = {
   coverageMatrix: (caseId: string, graphId?: string, signal?: AbortSignal) =>
     api.get<Schemas['CorpusCoverageMatrix-Output']>(
       `/api/v1/cases/${caseId}/materials/coverage-matrix${query({ graph_id: graphId })}`, signal),
+  fileVersions: (caseId: string, materialId?: string, signal?: AbortSignal) =>
+    api.get<Schemas['ListFileVersionsOutput']>(
+      `/api/v1/cases/${caseId}/file-versions${query({ material_id: materialId })}`, signal),
+  diffVersions: (caseId: string, leftVersionId: string, rightVersionId: string, signal?: AbortSignal) =>
+    api.get<FileVersionDiffOutput>(
+      `/api/v1/cases/${caseId}/materials/diff${query({
+        left_version_id: leftVersionId,
+        right_version_id: rightVersionId,
+      })}`, signal),
 };
 
 export const searchApi = {

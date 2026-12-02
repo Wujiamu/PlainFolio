@@ -2295,6 +2295,386 @@
         }
       }
     },
+    "/api/v1/cases/{case_id}/file-versions": {
+      "get": {
+        "operationId": "list_file_versions",
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "material_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Material Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListFileVersionsOutput"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cases/{case_id}/materials/diff": {
+      "get": {
+        "operationId": "diff_file_versions",
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "left_version_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Left Version Id",
+              "type": "string"
+            }
+          },
+          {
+            "name": "right_version_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Right Version Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileVersionDiffOutput-Output"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cases/{case_id}/review-inbox": {
+      "get": {
+        "operationId": "review_inbox",
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "domain",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "annotations",
+                    "analyses",
+                    "progress",
+                    "graph",
+                    "evidence",
+                    "claims"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Domain"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewInboxOutput"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/cases/{case_id}/materials/{material_id}/classification": {
       "patch": {
         "operationId": "update_classification",
@@ -22611,6 +22991,152 @@
         "title": "Deadline",
         "type": "object"
       },
+      "DiffBlockOut": {
+        "additionalProperties": false,
+        "properties": {
+          "op": {
+            "enum": [
+              "equal",
+              "insert",
+              "delete",
+              "replace"
+            ],
+            "title": "Op",
+            "type": "string"
+          },
+          "left_unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Left Unit"
+          },
+          "right_unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Right Unit"
+          },
+          "left_lines": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Left Lines",
+            "type": "array"
+          },
+          "right_lines": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Right Lines",
+            "type": "array"
+          },
+          "inline_spans": {
+            "items": {
+              "$ref": "#/components/schemas/DiffInlineSpanOut"
+            },
+            "title": "Inline Spans",
+            "type": "array"
+          }
+        },
+        "required": [
+          "op",
+          "left_lines",
+          "right_lines",
+          "inline_spans"
+        ],
+        "title": "DiffBlockOut",
+        "type": "object"
+      },
+      "DiffInlineSpanOut": {
+        "additionalProperties": false,
+        "properties": {
+          "line_index": {
+            "title": "Line Index",
+            "type": "integer"
+          },
+          "op": {
+            "enum": [
+              "equal",
+              "delete",
+              "insert",
+              "replace"
+            ],
+            "title": "Op",
+            "type": "string"
+          },
+          "left_start": {
+            "title": "Left Start",
+            "type": "integer"
+          },
+          "left_end": {
+            "title": "Left End",
+            "type": "integer"
+          },
+          "right_start": {
+            "title": "Right Start",
+            "type": "integer"
+          },
+          "right_end": {
+            "title": "Right End",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "line_index",
+          "op",
+          "left_start",
+          "left_end",
+          "right_start",
+          "right_end"
+        ],
+        "title": "DiffInlineSpanOut",
+        "type": "object"
+      },
+      "DiffSummaryOut": {
+        "additionalProperties": false,
+        "properties": {
+          "added_lines": {
+            "minimum": 0,
+            "title": "Added Lines",
+            "type": "integer"
+          },
+          "deleted_lines": {
+            "minimum": 0,
+            "title": "Deleted Lines",
+            "type": "integer"
+          },
+          "changed_blocks": {
+            "minimum": 0,
+            "title": "Changed Blocks",
+            "type": "integer"
+          },
+          "equal_lines": {
+            "minimum": 0,
+            "title": "Equal Lines",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "added_lines",
+          "deleted_lines",
+          "changed_blocks",
+          "equal_lines"
+        ],
+        "title": "DiffSummaryOut",
+        "type": "object"
+      },
       "EntityCandidate": {
         "additionalProperties": false,
         "properties": {
@@ -23938,6 +24464,202 @@
           "file_version_id"
         ],
         "title": "FileVersionAccessInput",
+        "type": "object"
+      },
+      "FileVersionDiffInput": {
+        "additionalProperties": false,
+        "properties": {
+          "case_id": {
+            "format": "uuid",
+            "title": "Case Id",
+            "type": "string"
+          },
+          "left_version_id": {
+            "format": "uuid",
+            "title": "Left Version Id",
+            "type": "string"
+          },
+          "right_version_id": {
+            "format": "uuid",
+            "title": "Right Version Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "case_id",
+          "left_version_id",
+          "right_version_id"
+        ],
+        "title": "FileVersionDiffInput",
+        "type": "object"
+      },
+      "FileVersionDiffOutput-Input": {
+        "additionalProperties": false,
+        "properties": {
+          "left": {
+            "$ref": "#/components/schemas/FileVersionDiffSideOut"
+          },
+          "right": {
+            "$ref": "#/components/schemas/FileVersionDiffSideOut"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/DiffSummaryOut"
+          },
+          "blocks": {
+            "items": {
+              "$ref": "#/components/schemas/DiffBlockOut"
+            },
+            "title": "Blocks",
+            "type": "array"
+          }
+        },
+        "required": [
+          "left",
+          "right",
+          "summary",
+          "blocks"
+        ],
+        "title": "FileVersionDiffOutput",
+        "type": "object"
+      },
+      "FileVersionDiffOutput-Output": {
+        "additionalProperties": false,
+        "properties": {
+          "left": {
+            "$ref": "#/components/schemas/FileVersionDiffSideOut"
+          },
+          "right": {
+            "$ref": "#/components/schemas/FileVersionDiffSideOut"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/DiffSummaryOut"
+          },
+          "blocks": {
+            "items": {
+              "$ref": "#/components/schemas/DiffBlockOut"
+            },
+            "title": "Blocks",
+            "type": "array"
+          }
+        },
+        "required": [
+          "left",
+          "right",
+          "summary",
+          "blocks"
+        ],
+        "title": "FileVersionDiffOutput",
+        "type": "object"
+      },
+      "FileVersionDiffSideOut": {
+        "additionalProperties": false,
+        "properties": {
+          "file_version_id": {
+            "format": "uuid",
+            "title": "File Version Id",
+            "type": "string"
+          },
+          "material_id": {
+            "format": "uuid",
+            "title": "Material Id",
+            "type": "string"
+          },
+          "material_name": {
+            "title": "Material Name",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "original",
+              "working"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "parse_status": {
+            "title": "Parse Status",
+            "type": "string"
+          },
+          "segment_count": {
+            "minimum": 0,
+            "title": "Segment Count",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file_version_id",
+          "material_id",
+          "material_name",
+          "kind",
+          "parse_status",
+          "segment_count",
+          "created_at"
+        ],
+        "title": "FileVersionDiffSideOut",
+        "type": "object"
+      },
+      "FileVersionSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "file_version_id": {
+            "format": "uuid",
+            "title": "File Version Id",
+            "type": "string"
+          },
+          "material_id": {
+            "format": "uuid",
+            "title": "Material Id",
+            "type": "string"
+          },
+          "material_name": {
+            "title": "Material Name",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "original",
+              "working"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "parent_version_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Parent Version Id"
+          },
+          "has_text": {
+            "title": "Has Text",
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file_version_id",
+          "material_id",
+          "material_name",
+          "kind",
+          "has_text",
+          "created_at"
+        ],
+        "title": "FileVersionSummary",
         "type": "object"
       },
       "GetAnalysisInput": {
@@ -26482,6 +27204,51 @@
         "title": "ListCasesOutput",
         "type": "object"
       },
+      "ListFileVersionsInput": {
+        "additionalProperties": false,
+        "properties": {
+          "case_id": {
+            "format": "uuid",
+            "title": "Case Id",
+            "type": "string"
+          },
+          "material_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Material Id"
+          }
+        },
+        "required": [
+          "case_id"
+        ],
+        "title": "ListFileVersionsInput",
+        "type": "object"
+      },
+      "ListFileVersionsOutput": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/FileVersionSummary"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "ListFileVersionsOutput",
+        "type": "object"
+      },
       "ListIntakeItemsInput": {
         "additionalProperties": false,
         "properties": {
@@ -28931,6 +29698,255 @@
           "reviewed_text"
         ],
         "title": "ReviewAnnotationInput",
+        "type": "object"
+      },
+      "ReviewInboxInput": {
+        "additionalProperties": false,
+        "properties": {
+          "case_id": {
+            "format": "uuid",
+            "title": "Case Id",
+            "type": "string"
+          },
+          "domain": {
+            "anyOf": [
+              {
+                "enum": [
+                  "annotations",
+                  "analyses",
+                  "progress",
+                  "graph",
+                  "evidence",
+                  "claims"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Domain"
+          },
+          "offset": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "limit": {
+            "default": 50,
+            "maximum": 200,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "case_id"
+        ],
+        "title": "ReviewInboxInput",
+        "type": "object"
+      },
+      "ReviewInboxItem": {
+        "additionalProperties": false,
+        "properties": {
+          "domain": {
+            "enum": [
+              "annotations",
+              "analyses",
+              "progress",
+              "graph",
+              "evidence",
+              "claims"
+            ],
+            "title": "Domain",
+            "type": "string"
+          },
+          "item_id": {
+            "format": "uuid",
+            "title": "Item Id",
+            "type": "string"
+          },
+          "parent_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Parent Id"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "actor": {
+            "title": "Actor",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "expected_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Revision"
+          },
+          "source_ref": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Ref"
+          },
+          "file_version_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "File Version Id"
+          },
+          "file_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "File Name"
+          },
+          "raster": {
+            "default": false,
+            "title": "Raster",
+            "type": "boolean"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Page"
+          },
+          "excerpt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Excerpt"
+          },
+          "target_url": {
+            "title": "Target Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "domain",
+          "item_id",
+          "title",
+          "summary",
+          "actor",
+          "created_at",
+          "target_url"
+        ],
+        "title": "ReviewInboxItem",
+        "type": "object"
+      },
+      "ReviewInboxOutput": {
+        "additionalProperties": false,
+        "properties": {
+          "case_id": {
+            "format": "uuid",
+            "title": "Case Id",
+            "type": "string"
+          },
+          "total": {
+            "minimum": 0,
+            "title": "Total",
+            "type": "integer"
+          },
+          "filtered_total": {
+            "minimum": 0,
+            "title": "Filtered Total",
+            "type": "integer"
+          },
+          "offset": {
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "limit": {
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "counts_by_domain": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Counts By Domain",
+            "type": "object"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewInboxItem"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "case_id",
+          "total",
+          "filtered_total",
+          "offset",
+          "limit",
+          "counts_by_domain",
+          "items"
+        ],
+        "title": "ReviewInboxOutput",
         "type": "object"
       },
       "ReviewStatus": {

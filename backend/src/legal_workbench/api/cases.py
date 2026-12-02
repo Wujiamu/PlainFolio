@@ -4,10 +4,11 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
-from .. import cases
+from .. import cases, inbox
+from ..config import load_settings
 from ..schemas import (ArchiveCaseInput, CaseMetadataInput, CaseOverview, CaseScheduleInput,
                        CreateCaseInput, CreateCaseOutput, DashboardDeadlinesOutput,
-                       DashboardOutput, ListCasesOutput)
+                       DashboardOutput, ListCasesOutput, ReviewInboxDomain, ReviewInboxOutput)
 from ..errors import ErrorCode, WorkbenchError
 from .ids import uuid_of
 from .deps import Guarded, get_db
@@ -101,3 +102,21 @@ def unarchive_case(case_id: str, payload: ArchiveCaseInput,
     if uuid_of(case_id, "case_id") != payload.case_id:
         raise WorkbenchError(ErrorCode.CASE_MISMATCH, "案件标识不一致")
     return cases.unarchive_case(session, payload)
+
+
+@router.get("/cases/{case_id}/review-inbox", response_model=ReviewInboxOutput)
+def review_inbox(
+    case_id: str,
+    domain: ReviewInboxDomain | None = Query(None),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=200),
+    session: Session = Depends(get_db),
+) -> ReviewInboxOutput:
+    return inbox.list_pending_reviews(
+        session,
+        uuid_of(case_id, "case_id"),
+        domain=domain,
+        enabled_modules=load_settings().enabled_modules,
+        offset=offset,
+        limit=limit,
+    )

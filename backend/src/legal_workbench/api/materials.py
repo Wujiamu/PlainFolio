@@ -6,11 +6,12 @@ from sqlalchemy.orm import Session
 
 from .. import graph_assist, imports, jobs, materials, parsing
 from ..errors import ErrorCode, WorkbenchError
-from ..schemas import (CreateWorkingCopyInput, CreateWorkingCopyOutput, GetJobStatusOutput,
-                       ImportMaterialsInput, ImportMaterialsOutput, IntakeStatus, JobStatus,
-                       ListIntakeItemsOutput, ListMaterialsOutput, RegisterFileVersionInput,
-                       RegisterFileVersionOutput, ReparseInput, ReparseOutput, RetryJobOutput,
-                       RevisionOutput, UpdateAcquisitionInput, UpdateClassificationInput, UpdateDisplayNameInput)
+from ..schemas import (CreateWorkingCopyInput, CreateWorkingCopyOutput, FileVersionDiffOutput,
+                       GetJobStatusOutput, ImportMaterialsInput, ImportMaterialsOutput, IntakeStatus,
+                       JobStatus, ListFileVersionsOutput, ListIntakeItemsOutput, ListMaterialsOutput,
+                       RegisterFileVersionInput, RegisterFileVersionOutput, ReparseInput, ReparseOutput,
+                       RetryJobOutput, RevisionOutput, UpdateAcquisitionInput, UpdateClassificationInput,
+                       UpdateDisplayNameInput)
 from ..storage import Storage
 from .deps import Guarded, get_db, get_storage
 from .ids import uuid_of
@@ -82,6 +83,29 @@ def coverage_matrix(case_id: str, graph_id: str | None = None,
     return graph_assist.get_corpus_coverage_matrix(
         session, uuid_of(case_id, "case_id"),
         graph_id=uuid_of(graph_id, "graph_id") if graph_id is not None else None,
+    )
+
+
+@router.get("/file-versions", response_model=ListFileVersionsOutput)
+def list_file_versions(case_id: str, material_id: str | None = Query(None),
+                       session: Session = Depends(get_db)) -> ListFileVersionsOutput:
+    return ListFileVersionsOutput(items=materials.list_file_versions(
+        session,
+        case_id=uuid_of(case_id, "case_id"),
+        material_id=uuid_of(material_id, "material_id") if material_id is not None else None,
+    ))
+
+
+@router.get("/materials/diff", response_model=FileVersionDiffOutput)
+def diff_file_versions(case_id: str,
+                       left_version_id: str = Query(...),
+                       right_version_id: str = Query(...),
+                       session: Session = Depends(get_db)) -> FileVersionDiffOutput:
+    return materials.diff_file_versions(
+        session,
+        case_id=uuid_of(case_id, "case_id"),
+        left_version_id=uuid_of(left_version_id, "left_version_id"),
+        right_version_id=uuid_of(right_version_id, "right_version_id"),
     )
 
 

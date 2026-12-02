@@ -11,6 +11,7 @@ const GraphPrototypePage = lazy(() => import('./graph/GraphPrototypePage'));
 const ClaimsPrototypePage = lazy(() => import('./claims/ClaimsPrototypePage'));
 // P4 真实进度页：复用同一套视图组件，数据来自后端 progress 服务。
 const CaseProgressPage = lazy(() => import('./progress/CaseProgressPage'));
+const CaseReviewInboxPage = lazy(() => import('./pages/CaseReviewInboxPage'));
 // P4 真实关系图 / 证据目录 / 诉请金额：与原型共用视图，数据来自 graph / claims 契约。
 const CaseGraphPage = lazy(() => import('./graph/CaseGraphPage'));
 const CaseEvidencePage = lazy(() => import('./graph/CaseEvidencePage'));
@@ -24,6 +25,9 @@ export function App() {
       <Routes>
         <Route path="/" element={<CasesPage />} />
         <Route path="/cases/:caseId" element={<CaseWorkspacePage />} />
+        <Route path="/cases/:caseId/inbox" element={
+          <Suspense fallback={LOADING}><CaseReviewInboxPage /></Suspense>
+        } />
         <Route path="/cases/:caseId/progress" element={
           <ModuleGuard module="progress">
             <Suspense fallback={LOADING}><CaseProgressPage /></Suspense>

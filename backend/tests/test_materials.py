@@ -191,3 +191,60 @@ def test_numbered_material_names_sort_naturally(db, store):
     names = [m.display_name for m in materials.list_materials(
         db, case_id=case, limit=100)[0]]
     assert names == [f"材料{n}.txt" for n in (1, 2, 9, 10, 11, 99, 100, 101, 120)], names
+
+
+def test_list_and_diff_file_versions_same_case_and_cross_case_rejected(db, client, tmp_path):
+    """P2-H7 / TP-2.3B: list versions & diff segments within case; reject cross-case version."""
+    from legal_workbench.errors import ErrorCode, WorkbenchError
+    from legal_workbench.storage import Storage
+    from .graph_factories import build_segment
+
+    store = Storage(root=tmp_path / "data")
+    c1 = factories.create_case(db)
+    c2 = factories.create_case(db)
+    db.commit()
+
+    t1 = "第一条 借款本金 100 万元。\n第二条 利息按年利率 6% 计算。"
+    t2 = "第一条 借款本金 100 万元。\n第二条 利息按年利率 12% 计算。\n第三条 违约金。"
+    b1 = factories.build_material_with_storage(db, store, case_id=c1, name="合同初稿.txt", content=t1.encode("utf-8"))
+    b2 = factories.build_material_with_storage(db, store, case_id=c1, name="合同回传稿.txt", content=t2.encode("utf-8"))
+    other = factories.build_material_with_storage(db, store, case_id=c2, name="他案合同.txt", content=b"other")
+    build_segment(db, case_id=c1, material_id=b1["material_id"], file_version_id=b1["file_version_id"], text=t1)
+    build_segment(db, case_id=c1, material_id=b2["material_id"], file_version_id=b2["file_version_id"], text=t2)
+    build_segment(db, case_id=c2, material_id=other["material_id"], file_version_id=other["file_version_id"], text="他案内容")
+    db.commit()
+
+    listed = client.get(f"/api/v1/cases/{c1}/file-versions")
+    assert listed.status_code == 200
+    assert len(listed.json()["items"]) == 2
+
+    diff_res = client.get(
+        f"/api/v1/cases/{c1}/materials/diff",
+        params={"left_version_id": str(b1["file_version_id"]),
+                "right_version_id": str(b2["file_version_id"])},
+    )
+    assert diff_res.status_code == 200, diff_res.text
+    payload = diff_res.json()
+    assert payload["summary"]["changed_blocks"] >= 1
+    assert payload["summary"]["added_lines"] >= 1
+    assert payload["left"]["material_name"] == "合同初稿.txt"
+    assert payload["right"]["material_name"] == "合同回传稿.txt"
+
+    # 跨案版本对比必须拒绝（CASE_MISMATCH 统一映射为 404 不泄露他案资源存在性）
+    cross = client.get(
+        f"/api/v1/cases/{c1}/materials/diff",
+        params={"left_version_id": str(b1["file_version_id"]),
+                "right_version_id": str(other["file_version_id"])},
+    )
+    assert cross.status_code == 404
+    assert cross.json()["code"] == ErrorCode.CASE_MISMATCH.value
+    try:
+        materials.diff_file_versions(
+            db, case_id=c1,
+            left_version_id=b1["file_version_id"],
+            right_version_id=other["file_version_id"],
+        )
+    except WorkbenchError as exc:
+        assert exc.code is ErrorCode.CASE_MISMATCH
+    else:
+        raise AssertionError("expected CASE_MISMATCH")

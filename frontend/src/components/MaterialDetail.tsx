@@ -9,6 +9,7 @@ import { Button, EmptyState, ErrorState, Field, LoadingState, StatusText, inputS
 import { palette, radius, spacing } from '../ui/tokens';
 import { coverageLabel, statusTone } from '../pages/CaseWorkspacePage';
 import { AddAnnotation } from './Annotations';
+import { MaterialVersionDiffDialog } from './MaterialVersionDiffDialog';
 
 const STATUS_TEXT: Record<MaterialSummary['status'], string> = {
   pending: '待处理', copying: '复制中', published: '已发布',
@@ -42,6 +43,7 @@ export function MaterialDetail({ caseId, material, archived = false, onChanged }
   const [segments, setSegments] = useState<ExtractedSegment[] | null>(null);
   const [textMode, setTextMode] = useState(false);
   const [workingCopy, setWorkingCopy] = useState<CreateWorkingCopyOutput | null>(null);
+  const [diffOpen, setDiffOpen] = useState(false);
   // Responses may land out of order; only the newest request may write state.
   const originalGeneration = useRef(0);
   const textGeneration = useRef(0);
@@ -312,6 +314,9 @@ export function MaterialDetail({ caseId, material, archived = false, onChanged }
         <Button variant="quiet" disabled={!original || busy || archived} onClick={() => void reparse()}>
           重新解析
         </Button>
+        <Button variant="quiet" disabled={!original || busy} onClick={() => setDiffOpen(true)}>
+          版本对比
+        </Button>
         {original ? (
           <a href={`/api/v1/cases/${caseId}/file-versions/${original.file_version_id}/download`}
              style={{ alignSelf: 'center', fontSize: 13, color: palette.accent }}>
@@ -319,6 +324,14 @@ export function MaterialDetail({ caseId, material, archived = false, onChanged }
           </a>
         ) : null}
       </div>
+      {diffOpen ? (
+        <MaterialVersionDiffDialog
+          caseId={caseId}
+          materialId={material.material_id}
+          currentVersionId={original?.file_version_id}
+          onClose={() => setDiffOpen(false)}
+        />
+      ) : null}
 
       {workingCopy ? (
         <p style={{ fontSize: 13, marginTop: spacing.md }}>

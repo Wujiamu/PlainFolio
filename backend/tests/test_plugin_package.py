@@ -759,3 +759,50 @@ def test_launcher_reports_failure_without_stdout_from_a_real_process(tmp_path):
     assert result.stdout == ""
     assert "register-instance" in result.stderr
     assert "scripts" in result.stderr
+
+
+# --- 阅卷范围与取舍（P2）与二次盲审/对抗复核（P4） -------------------------
+
+SCOPE_DISCLOSURE = "阅卷范围与取舍说明"
+ADVERSARIAL_VIEWPOINT = ("对抗视角", "盲审")
+
+# 六份副本：插件包内两份交付 Skill，加上仓库 .agents / docs 镜像。
+# legal-workbench-cli 只在仓库内使用，不分发进插件包。
+DELIVERY_SKILL_COPIES = (
+    SKILLS_ROOT / "plainfolio-workbench" / "SKILL.md",
+    SKILLS_ROOT / "chart-substantive-review" / "SKILL.md",
+    REPO_ROOT / ".agents" / "skills" / "chart-substantive-review" / "SKILL.md",
+    REPO_ROOT / "docs" / "skills" / "chart-substantive-review" / "SKILL.md",
+    REPO_ROOT / ".agents" / "skills" / "legal-workbench-cli" / "SKILL.md",
+    REPO_ROOT / "docs" / "skills" / "legal-workbench-cli" / "SKILL.md",
+)
+
+
+def _skill_body(path: Path) -> str:
+    """正文（去掉 YAML frontmatter）：围栏与规程都只应写在正文里。"""
+    text = path.read_text(encoding="utf-8")
+    return text.split("---", 2)[2]
+
+
+@pytest.mark.parametrize("path", DELIVERY_SKILL_COPIES,
+                         ids=lambda path: path.relative_to(REPO_ROOT).as_posix())
+def test_every_delivery_skill_copy_documents_scope_and_adversarial_review(path):
+    """P2/P4 两条规程必须同时落到插件版与仓库镜像，漏改任何一份都算回归。
+
+    律师真正依赖的不是「Agent 说它读完了」，而是能看见读了哪些、没读哪些，
+    以及二次复核时不被上一轮的取舍理由带着走。
+    """
+    assert path.is_file(), f"缺少 Skill：{path}"
+    body = _skill_body(path)
+    assert SCOPE_DISCLOSURE in body, path
+    # 三栏清单：已采用 / 读后未采用 / 明确跳过。
+    for column in ("已采用材料", "读后未采用", "明确跳过"):
+        assert column in body, f"{path} 缺少清单栏位 {column}"
+    # 二次复核走盲审与对抗视角，且严禁把前任的取舍理由当过滤依据。
+    assert any(word in body for word in ADVERSARIAL_VIEWPOINT), path
+    assert "不采用理由" in body, path
+    # 通读与聚合的分界要写清楚，否则「通读全文」会退化成把整案灌进上下文。
+    for needle in ("通读全文", "诉辩状", "脚本聚合"):
+        assert needle in body, f"{path} 缺少 {needle}"
+    # 规程只能加在硬围栏之后：围栏仍须是最先读到的一段。
+    assert body.index("授权前置与硬围栏纪律") < body.index(SCOPE_DISCLOSURE), path

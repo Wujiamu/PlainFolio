@@ -9,11 +9,13 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import audit, cases, models
+from . import audit, cases, models, text_diff
 from .coverage import coverage_for_version, latest_run, run_coverage
 from .db import begin_write, update_with_revision
 from .errors import ErrorCode, WorkbenchError
-from .schemas import Coverage, IntakeStatus, MaterialSummary, UpdateAcquisitionInput
+from .schemas import (Coverage, DiffBlockOut, DiffInlineSpanOut, DiffSummaryOut,
+                      FileVersionDiffOutput, FileVersionDiffSideOut, FileVersionSummary,
+                      IntakeStatus, MaterialSummary, UpdateAcquisitionInput)
 from .storage import Storage, is_link_or_junction, safe_name
 
 DEFAULT_CATEGORY = "待分类"
@@ -350,6 +352,122 @@ def list_materials(session: Session, *, case_id: uuid.UUID, category: str | None
         ))
     case_total, categories = _case_wide_counts(session, case_id)
     return items, total, case_total, categories
+
+
+def _unit_sort_key(unit_key: str) -> list[int | str]:
+    return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", unit_key)]
+
+
+def _version_segments_for_diff(
+    session: Session, version: models.FileVersion
+) -> tuple[str, list[tuple[str, str]]]:
+    run_id = version.active_parse_run_id
+    parse_status = "pending"
+    if run_id is not None:
+        run = session.get(models.ParseRun, run_id)
+        if run is not None:
+            parse_status = run.status
+    else:
+        run = latest_run(session, version)
+        if run is not None:
+            run_id = run.id
+            parse_status = run.status
+    if run_id is None:
+        return parse_status, []
+    rows = session.execute(
+        select(models.Segment, models.ParseUnit.unit_key)
+        .join(models.ParseUnit, models.Segment.parse_unit_id == models.ParseUnit.id)
+        .where(models.Segment.parse_run_id == run_id)
+    ).all()
+    ordered = sorted(rows, key=lambda row: _unit_sort_key(row[1]))
+    return parse_status, [(unit_key, seg.text) for seg, unit_key in ordered]
+
+
+def list_file_versions(
+    session: Session,
+    *,
+    case_id: uuid.UUID,
+    material_id: uuid.UUID | None = None,
+) -> list[FileVersionSummary]:
+    if session.get(models.Case, case_id) is None:
+        raise WorkbenchError(ErrorCode.NOT_FOUND, "案件不存在", {"case_id": str(case_id)})
+    if material_id is not None:
+        _material_or_error(session, case_id, material_id)
+    query = (
+        select(models.FileVersion, models.Material.display_name)
+        .join(models.Material, (models.Material.case_id == models.FileVersion.case_id)
+              & (models.Material.id == models.FileVersion.material_id))
+        .where(models.FileVersion.case_id == case_id)
+    )
+    if material_id is not None:
+        query = query.where(models.FileVersion.material_id == material_id)
+    rows = session.execute(
+        query.order_by(models.FileVersion.created_at.asc(), models.FileVersion.id)
+    ).all()
+    items: list[FileVersionSummary] = []
+    for fv, name in rows:
+        has_text = fv.active_parse_run_id is not None or latest_run(session, fv) is not None
+        items.append(FileVersionSummary(
+            file_version_id=fv.id,
+            material_id=fv.material_id,
+            material_name=name,
+            kind="original" if fv.kind == "original" else "working",
+            parent_version_id=fv.parent_version_id,
+            has_text=has_text,
+            created_at=fv.created_at,
+        ))
+    return items
+
+
+def diff_file_versions(
+    session: Session,
+    *,
+    case_id: uuid.UUID,
+    left_version_id: uuid.UUID,
+    right_version_id: uuid.UUID,
+) -> FileVersionDiffOutput:
+    """Compare extracted text of two same-case file versions (P2-H7)."""
+    left_fv = _file_version_or_error(session, case_id, left_version_id)
+    right_fv = _file_version_or_error(session, case_id, right_version_id)
+    left_mat = _material_or_error(session, case_id, left_fv.material_id)
+    right_mat = _material_or_error(session, case_id, right_fv.material_id)
+
+    left_status, left_segs = _version_segments_for_diff(session, left_fv)
+    right_status, right_segs = _version_segments_for_diff(session, right_fv)
+    diff = text_diff.diff_segments(left_segs, right_segs)
+
+    return FileVersionDiffOutput(
+        left=FileVersionDiffSideOut(
+            file_version_id=left_fv.id,
+            material_id=left_mat.id,
+            material_name=left_mat.display_name,
+            kind="original" if left_fv.kind == "original" else "working",
+            parse_status=left_status,
+            segment_count=len(left_segs),
+            created_at=left_fv.created_at,
+        ),
+        right=FileVersionDiffSideOut(
+            file_version_id=right_fv.id,
+            material_id=right_mat.id,
+            material_name=right_mat.display_name,
+            kind="original" if right_fv.kind == "original" else "working",
+            parse_status=right_status,
+            segment_count=len(right_segs),
+            created_at=right_fv.created_at,
+        ),
+        summary=DiffSummaryOut(**diff["summary"]),
+        blocks=[
+            DiffBlockOut(
+                op=b["op"],
+                left_unit=b["left_unit"],
+                right_unit=b["right_unit"],
+                left_lines=b["left_lines"],
+                right_lines=b["right_lines"],
+                inline_spans=[DiffInlineSpanOut(**sp) for sp in b["inline_spans"]],
+            )
+            for b in diff["blocks"]
+        ],
+    )
 
 
 def _case_wide_counts(session: Session, case_id: uuid.UUID) -> tuple[int, list[str]]:

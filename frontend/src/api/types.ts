@@ -244,6 +244,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cases/{case_id}/file-versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_file_versions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cases/{case_id}/materials/diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["diff_file_versions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cases/{case_id}/review-inbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["review_inbox"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cases/{case_id}/materials/{material_id}/classification": {
         parameters: {
             query?: never;
@@ -4457,6 +4505,59 @@ export interface components {
              */
             completed: boolean;
         };
+        /** DiffBlockOut */
+        DiffBlockOut: {
+            /**
+             * Op
+             * @enum {string}
+             */
+            op: "equal" | "insert" | "delete" | "replace";
+            /**
+             * Left Unit
+             * @default null
+             */
+            left_unit: string | null;
+            /**
+             * Right Unit
+             * @default null
+             */
+            right_unit: string | null;
+            /** Left Lines */
+            left_lines: string[];
+            /** Right Lines */
+            right_lines: string[];
+            /** Inline Spans */
+            inline_spans: components["schemas"]["DiffInlineSpanOut"][];
+        };
+        /** DiffInlineSpanOut */
+        DiffInlineSpanOut: {
+            /** Line Index */
+            line_index: number;
+            /**
+             * Op
+             * @enum {string}
+             */
+            op: "equal" | "delete" | "insert" | "replace";
+            /** Left Start */
+            left_start: number;
+            /** Left End */
+            left_end: number;
+            /** Right Start */
+            right_start: number;
+            /** Right End */
+            right_end: number;
+        };
+        /** DiffSummaryOut */
+        DiffSummaryOut: {
+            /** Added Lines */
+            added_lines: number;
+            /** Deleted Lines */
+            deleted_lines: number;
+            /** Changed Blocks */
+            changed_blocks: number;
+            /** Equal Lines */
+            equal_lines: number;
+        };
         /** EntityCandidate */
         EntityCandidate: {
             /** Name */
@@ -5031,6 +5132,101 @@ export interface components {
              * Format: uuid
              */
             file_version_id: string;
+        };
+        /** FileVersionDiffInput */
+        FileVersionDiffInput: {
+            /**
+             * Case Id
+             * Format: uuid
+             */
+            case_id: string;
+            /**
+             * Left Version Id
+             * Format: uuid
+             */
+            left_version_id: string;
+            /**
+             * Right Version Id
+             * Format: uuid
+             */
+            right_version_id: string;
+        };
+        /** FileVersionDiffOutput */
+        "FileVersionDiffOutput-Input": {
+            left: components["schemas"]["FileVersionDiffSideOut"];
+            right: components["schemas"]["FileVersionDiffSideOut"];
+            summary: components["schemas"]["DiffSummaryOut"];
+            /** Blocks */
+            blocks: components["schemas"]["DiffBlockOut"][];
+        };
+        /** FileVersionDiffOutput */
+        "FileVersionDiffOutput-Output": {
+            left: components["schemas"]["FileVersionDiffSideOut"];
+            right: components["schemas"]["FileVersionDiffSideOut"];
+            summary: components["schemas"]["DiffSummaryOut"];
+            /** Blocks */
+            blocks: components["schemas"]["DiffBlockOut"][];
+        };
+        /** FileVersionDiffSideOut */
+        FileVersionDiffSideOut: {
+            /**
+             * File Version Id
+             * Format: uuid
+             */
+            file_version_id: string;
+            /**
+             * Material Id
+             * Format: uuid
+             */
+            material_id: string;
+            /** Material Name */
+            material_name: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "original" | "working";
+            /** Parse Status */
+            parse_status: string;
+            /** Segment Count */
+            segment_count: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** FileVersionSummary */
+        FileVersionSummary: {
+            /**
+             * File Version Id
+             * Format: uuid
+             */
+            file_version_id: string;
+            /**
+             * Material Id
+             * Format: uuid
+             */
+            material_id: string;
+            /** Material Name */
+            material_name: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "original" | "working";
+            /**
+             * Parent Version Id
+             * @default null
+             */
+            parent_version_id: string | null;
+            /** Has Text */
+            has_text: boolean;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
         };
         /** GetAnalysisInput */
         GetAnalysisInput: {
@@ -6115,6 +6311,24 @@ export interface components {
             limit: number;
             /** Total */
             total: number;
+        };
+        /** ListFileVersionsInput */
+        ListFileVersionsInput: {
+            /**
+             * Case Id
+             * Format: uuid
+             */
+            case_id: string;
+            /**
+             * Material Id
+             * @default null
+             */
+            material_id: string | null;
+        };
+        /** ListFileVersionsOutput */
+        ListFileVersionsOutput: {
+            /** Items */
+            items: components["schemas"]["FileVersionSummary"][];
         };
         /** ListIntakeItemsInput */
         ListIntakeItemsInput: {
@@ -7225,6 +7439,117 @@ export interface components {
             annotation_id: string;
             /** Reviewed Text */
             reviewed_text: string;
+        };
+        /** ReviewInboxInput */
+        ReviewInboxInput: {
+            /**
+             * Case Id
+             * Format: uuid
+             */
+            case_id: string;
+            /**
+             * Domain
+             * @default null
+             */
+            domain: ("annotations" | "analyses" | "progress" | "graph" | "evidence" | "claims") | null;
+            /**
+             * Offset
+             * @default 0
+             */
+            offset: number;
+            /**
+             * Limit
+             * @default 50
+             */
+            limit: number;
+        };
+        /** ReviewInboxItem */
+        ReviewInboxItem: {
+            /**
+             * Domain
+             * @enum {string}
+             */
+            domain: "annotations" | "analyses" | "progress" | "graph" | "evidence" | "claims";
+            /**
+             * Item Id
+             * Format: uuid
+             */
+            item_id: string;
+            /**
+             * Parent Id
+             * @default null
+             */
+            parent_id: string | null;
+            /** Title */
+            title: string;
+            /** Summary */
+            summary: string;
+            /** Actor */
+            actor: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Expected Revision
+             * @default null
+             */
+            expected_revision: number | null;
+            /**
+             * Source Ref
+             * @default null
+             */
+            source_ref: string | null;
+            /**
+             * File Version Id
+             * @default null
+             */
+            file_version_id: string | null;
+            /**
+             * File Name
+             * @default null
+             */
+            file_name: string | null;
+            /**
+             * Raster
+             * @default false
+             */
+            raster: boolean;
+            /**
+             * Page
+             * @default null
+             */
+            page: number | null;
+            /**
+             * Excerpt
+             * @default null
+             */
+            excerpt: string | null;
+            /** Target Url */
+            target_url: string;
+        };
+        /** ReviewInboxOutput */
+        ReviewInboxOutput: {
+            /**
+             * Case Id
+             * Format: uuid
+             */
+            case_id: string;
+            /** Total */
+            total: number;
+            /** Filtered Total */
+            filtered_total: number;
+            /** Offset */
+            offset: number;
+            /** Limit */
+            limit: number;
+            /** Counts By Domain */
+            counts_by_domain: {
+                [key: string]: number;
+            };
+            /** Items */
+            items: components["schemas"]["ReviewInboxItem"][];
         };
         /**
          * ReviewStatus
@@ -9807,6 +10132,270 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ListMaterialsOutput-Output"];
+                };
+            };
+            /** @description Structured error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    list_file_versions: {
+        parameters: {
+            query?: {
+                material_id?: string | null;
+            };
+            header?: never;
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListFileVersionsOutput"];
+                };
+            };
+            /** @description Structured error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    diff_file_versions: {
+        parameters: {
+            query: {
+                left_version_id: string;
+                right_version_id: string;
+            };
+            header?: never;
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileVersionDiffOutput-Output"];
+                };
+            };
+            /** @description Structured error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    review_inbox: {
+        parameters: {
+            query?: {
+                domain?: ("annotations" | "analyses" | "progress" | "graph" | "evidence" | "claims") | null;
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                case_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewInboxOutput"];
                 };
             };
             /** @description Structured error */

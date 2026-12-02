@@ -1859,3 +1859,107 @@ class ClaimAcceptAllInput(CaseInput):
 
     change_ids: list[UUID] = Field(default_factory=list)
     expected_seq: int | None = Field(default=None, ge=0)
+
+
+# --- 统一待复核收件箱 & 文书多版本 Diff（Wave 2） ---------------------------
+
+ReviewInboxDomain = Literal["annotations", "analyses", "progress", "graph", "evidence", "claims"]
+
+
+class ReviewInboxInput(CaseInput):
+    domain: ReviewInboxDomain | None = None
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=50, ge=1, le=200)
+
+
+class ReviewInboxItem(Contract):
+    domain: ReviewInboxDomain
+    item_id: UUID
+    parent_id: UUID | None = None
+    title: str
+    summary: str
+    actor: str
+    created_at: UtcDatetime
+    expected_revision: int | None = None
+    source_ref: UUID | None = None
+    file_version_id: UUID | None = None
+    file_name: str | None = None
+    raster: bool = False
+    page: int | None = None
+    excerpt: str | None = None
+    target_url: str
+
+
+class ReviewInboxOutput(Contract):
+    case_id: UUID
+    total: int = Field(ge=0)
+    filtered_total: int = Field(ge=0)
+    offset: int = Field(ge=0)
+    limit: int = Field(ge=1)
+    counts_by_domain: dict[str, int]
+    items: list[ReviewInboxItem]
+
+
+class ListFileVersionsInput(CaseInput):
+    material_id: UUID | None = None
+
+
+class FileVersionSummary(Contract):
+    file_version_id: UUID
+    material_id: UUID
+    material_name: str
+    kind: Literal["original", "working"]
+    parent_version_id: UUID | None = None
+    has_text: bool
+    created_at: UtcDatetime
+
+
+class ListFileVersionsOutput(Contract):
+    items: list[FileVersionSummary]
+
+
+class FileVersionDiffInput(CaseInput):
+    left_version_id: UUID
+    right_version_id: UUID
+
+
+class DiffInlineSpanOut(Contract):
+    line_index: int
+    op: Literal["equal", "delete", "insert", "replace"]
+    left_start: int
+    left_end: int
+    right_start: int
+    right_end: int
+
+
+class DiffBlockOut(Contract):
+    op: Literal["equal", "insert", "delete", "replace"]
+    left_unit: str | None = None
+    right_unit: str | None = None
+    left_lines: list[str]
+    right_lines: list[str]
+    inline_spans: list[DiffInlineSpanOut]
+
+
+class DiffSummaryOut(Contract):
+    added_lines: int = Field(ge=0)
+    deleted_lines: int = Field(ge=0)
+    changed_blocks: int = Field(ge=0)
+    equal_lines: int = Field(ge=0)
+
+
+class FileVersionDiffSideOut(Contract):
+    file_version_id: UUID
+    material_id: UUID
+    material_name: str
+    kind: Literal["original", "working"]
+    parse_status: str
+    segment_count: int = Field(ge=0)
+    created_at: UtcDatetime
+
+
+class FileVersionDiffOutput(Contract):
+    left: FileVersionDiffSideOut
+    right: FileVersionDiffSideOut
+    summary: DiffSummaryOut
+    blocks: list[DiffBlockOut]

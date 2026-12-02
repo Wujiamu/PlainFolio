@@ -27,7 +27,7 @@ from typing import Any, Callable, Literal
 
 from mcp.server.fastmcp import FastMCP
 
-from . import (agent_access, analysis, audit, cases, imports, jobs, materials, parsing,
+from . import (agent_access, analysis, audit, cases, imports, inbox, jobs, materials, parsing,
                progress, search, source_notes)
 from .config import load_settings
 from .db import get_session_factory
@@ -70,6 +70,7 @@ TOOL_MODULES: dict[str, tuple[str, ...]] = {
     "read_source": ("core",),
     "get_job_status": ("core",),
     "get_index_status": ("core",),
+    "list_pending_reviews": ("core",),
     # notes：标注与分析版本。
     "annotate_file": ("notes",),
     "list_annotations": ("notes",),
@@ -363,6 +364,22 @@ def get_job_status(case_id: str, job_id: str) -> dict[str, Any]:
 def get_index_status(case_id: str) -> dict[str, Any]:
     """查询案件索引覆盖数量。"""
     result = _run(lambda s: search.get_index_status(s, case_id=_uuid(case_id, "case_id")))
+    return result.model_dump(mode="json")
+
+
+@server.tool()
+@_case_guard
+def list_pending_reviews(case_id: str, domain: str | None = None,
+                         offset: int = 0, limit: int = 50) -> dict[str, Any]:
+    """只读聚合本案待人工复核的标注、分析版本及进度/关系图/证据/诉请待确认变更。"""
+    from .config import load_settings
+    if domain is not None and domain not in (
+        "annotations", "analyses", "progress", "graph", "evidence", "claims"
+    ):
+        raise WorkbenchError(ErrorCode.INVALID_INPUT, f"未知复核域：{domain}")
+    result = _run(lambda s: inbox.list_pending_reviews(
+        s, _uuid(case_id, "case_id"), domain=domain,  # type: ignore[arg-type]
+        enabled_modules=load_settings().mcp_modules, offset=offset, limit=limit))
     return result.model_dump(mode="json")
 
 

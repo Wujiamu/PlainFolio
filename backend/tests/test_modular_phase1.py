@@ -193,13 +193,13 @@ def test_the_dependency_factory_itself_enforces_the_union(monkeypatch):
 
 def test_tool_modules_covers_every_registered_tool_exactly_once():
     tools = mcp_server.server._tool_manager.list_tools()
-    assert len(tools) == 57, f"预期 57 个工具，实际 {len(tools)}"
+    assert len(tools) == 58, f"预期 58 个工具，实际 {len(tools)}"
     python_names = {tool.fn.__name__ for tool in tools}
     assert set(mcp_server.TOOL_MODULES) == python_names
     # 唯一的注册名差异是审计包（对外用连字符），映射仍以函数名登记。
     assert {tool.name for tool in tools} - python_names == {"export-chart-audit-bundle"}
 
-    expected_sizes = {"core": 12, "notes": 5, "progress": 14, "graph": 13,
+    expected_sizes = {"core": 13, "notes": 5, "progress": 14, "graph": 13,
                       "evidence": 6, "claims": 6}
     counts = {name: 0 for name in expected_sizes}
     for modules in mcp_server.TOOL_MODULES.values():
@@ -209,7 +209,7 @@ def test_tool_modules_covers_every_registered_tool_exactly_once():
             counts[modules[0]] += 1
     assert counts == expected_sizes
     assert mcp_server.TOOL_MODULES["export_chart_audit_bundle"] == ("graph", "claims")
-    assert sum(expected_sizes.values()) + 1 == 57
+    assert sum(expected_sizes.values()) + 1 == 58
 
 
 def _tool_names(target) -> set[str]:
@@ -222,7 +222,7 @@ def test_build_server_keeps_only_the_enabled_modules():
     expected = {name for name, modules in mcp_server.TOOL_MODULES.items()
                 if set(modules) & {"core", "evidence"}}
     assert registered == expected
-    assert len(registered) == 18
+    assert len(registered) == 19
     for absent in ("get_progress", "progress_add_node", "get_graph", "graph_add_entity",
                    "get_claims", "claim_add_item", "save_analysis", "annotate_file"):
         assert absent not in registered, absent
@@ -292,7 +292,7 @@ def test_stdio_handshake_lists_only_the_trimmed_tools(test_database):
     assert names == sorted(
         tool.name for tool in mcp_server.build_server(["core", "evidence"])
         ._tool_manager.list_tools())
-    assert len(names) == 18
+    assert len(names) == 19
     assert "progress_add_node" not in names
     assert "export-chart-audit-bundle" not in names
     # 裁剪不会削弱围栏：未授权案件仍是 forbidden。
@@ -311,7 +311,7 @@ def test_stdio_defaults_to_the_configured_mcp_modules(test_database, monkeypatch
                 return sorted(tool.name for tool in (await session.list_tools()).tools)
 
     monkeypatch.setenv("LWB_MCP_MODULES", "core")
-    assert len(anyio.run(body)) == 12
+    assert len(anyio.run(body)) == 13
 
 
 # --- 4. 独立通用法律 SOP 插件包 --------------------------------------------
