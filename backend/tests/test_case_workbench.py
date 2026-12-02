@@ -259,3 +259,25 @@ def test_dashboard_deadlines_skips_malformed_jsonb_and_empty_database(client, db
     assert payload["case_total"] == 1
     assert [(item["title"], item["due"]) for item in payload["items"]] == [
         ("合法条目", "2026-12-05")]
+
+
+def test_update_schedule_records_case_schedule_audit_event(client, db):
+    created = client.post("/api/v1/cases", json={"title": "TEST-ONLY 调度审计案"}).json()
+    case_id = created["case_id"]
+    ov = client.get(f"/api/v1/cases/{case_id}").json()
+    res = client.patch(
+        f"/api/v1/cases/{case_id}/schedule",
+        json={
+            "case_id": case_id,
+            "expected_revision": ov["revision"],
+            "stage": "一审审理",
+            "next_action": "准备开庭",
+            "deadlines": [{"title": "一审开庭", "due": "2026-12-20", "kind": "external", "completed": False}],
+        },
+    )
+    assert res.status_code == 200, res.text
+    ops = [
+        row.operation
+        for row in db.query(models.AuditEvent).filter(models.AuditEvent.case_id == case_id).all()
+    ]
+    assert "case.schedule" in ops

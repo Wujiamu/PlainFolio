@@ -12,15 +12,17 @@ import uuid
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
-from . import audit, cases, models, workload
+from . import audit, cases, models, time_export, workload
+from .db import begin_write
 from .errors import ErrorCode, WorkbenchError
-from .schemas import (AddTimeEntryInput, RemoveTimeEntryInput, StartTimerInput,
-                      StopTimerInput, TimeDayOutput, TimeEntryOut, TimeSummaryRow,
-                      WorkloadCalendarDay, WorkloadCalendarItem, WorkloadCaseRow,
-                      WorkloadMonthRow, WorkloadProjectionOutput)
+from .schemas import (AddTimeEntryInput, ExportCaseTimeInput, RateCategoriesOutput,
+                      RateCategoryOut, RemoveTimeEntryInput, SaveRateCategoryInput,
+                      StartTimerInput, StopTimerInput, TimeDayOutput, TimeEntryOut,
+                      TimeSummaryRow, WorkloadCalendarDay, WorkloadCalendarItem,
+                      WorkloadCaseRow, WorkloadMonthRow, WorkloadProjectionOutput)
 
 QUARTER_HOURS = Decimal("0.25")
 QUARTER_SECONDS = 900
@@ -102,7 +104,23 @@ def _entry_out(row: models.TimeEntry) -> TimeEntryOut:
         id=row.id, case_id=row.case_id, node_id=row.node_id, node_title=row.node_title,
         work_date=row.work_date, hours=float(row.hours), source=row.source,
         started_at=row.started_at, stopped_at=row.stopped_at, note=row.note,
-        created_at=row.created_at)
+        rate_category=row.rate_category, created_at=row.created_at)
+
+
+def _resolve_rate_category(session: Session, code: str | None) -> str | None:
+    if code is not None:
+        cleaned = code.strip()
+        if not cleaned:
+            return None
+        found = session.execute(
+            select(models.RateCategory.code).where(models.RateCategory.code == cleaned)
+        ).scalar_one_or_none()
+        if found is None:
+            raise _err(ErrorCode.INVALID_INPUT, f"费率类别不存在：{cleaned}")
+        return found
+    return session.execute(
+        select(models.RateCategory.code).where(models.RateCategory.is_default.is_(True))
+    ).scalar_one_or_none()
 
 
 def running_entry(session: Session, case_id: uuid.UUID) -> models.TimeEntry | None:
@@ -120,11 +138,12 @@ def start_timer(session: Session, payload: StartTimerInput) -> TimeEntryOut:
     if running_entry(session, payload.case_id) is not None:
         raise _err(ErrorCode.INVALID_INPUT, "已有进行中的计时，请先停止")
     now = _utc_now()
+    rate_code = _resolve_rate_category(session, payload.rate_category)
     row = models.TimeEntry(
         id=uuid.uuid4(), case_id=payload.case_id, node_id=payload.node_id,
         node_title=payload.node_title.strip(), work_date=_local_today(),
         hours=Decimal("0"), source="timer", started_at=now, stopped_at=None,
-        note=None, created_by=audit.current_actor())
+        note=None, rate_category=rate_code, created_by=audit.current_actor())
     session.add(row)
     session.flush()
     audit.record(session, operation="time.start", target_type="time_entry",
@@ -159,7 +178,7 @@ def stop_timer(session: Session, payload: StopTimerInput) -> TimeEntryOut:
             node_title=row.node_title, work_date=work_date,
             hours=QUARTER_HOURS * quarters, source="timer",
             started_at=start, stopped_at=stop, note=row.note,
-            created_by=row.created_by))
+            rate_category=row.rate_category, created_by=row.created_by))
     session.flush()
     audit.record(session, operation="time.stop", target_type="time_entry",
                  target_id=row.id, case_id=payload.case_id)
@@ -173,11 +192,12 @@ def add_manual(session: Session, payload: AddTimeEntryInput) -> TimeEntryOut:
     hours = Decimal(str(payload.hours))
     if (hours * 4) != (hours * 4).to_integral_value():
         raise _err(ErrorCode.INVALID_INPUT, "时长须为 0.25 小时的整数倍")
+    rate_code = _resolve_rate_category(session, payload.rate_category)
     row = models.TimeEntry(
         id=uuid.uuid4(), case_id=payload.case_id, node_id=payload.node_id,
         node_title=payload.node_title.strip(), work_date=payload.work_date,
         hours=hours, source="manual", started_at=None, stopped_at=None,
-        note=payload.note, created_by=audit.current_actor())
+        note=payload.note, rate_category=rate_code, created_by=audit.current_actor())
     session.add(row)
     session.flush()
     audit.record(session, operation="time.add", target_type="time_entry",
@@ -285,3 +305,155 @@ def get_workload_projection(
             for day in projected["calendar_days"]
         ],
     )
+
+
+def _rate_out(row: models.RateCategory) -> RateCategoryOut:
+    return RateCategoryOut(
+        id=row.id,
+        code=row.code,
+        label=row.label,
+        currency=row.currency,
+        hourly_rate_cents=row.hourly_rate_cents,
+        position=row.position,
+        is_default=row.is_default,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+def list_rate_categories(session: Session) -> RateCategoriesOutput:
+    rows = session.execute(
+        select(models.RateCategory).order_by(
+            models.RateCategory.position.asc(),
+            models.RateCategory.created_at.asc(),
+            models.RateCategory.code.asc(),
+        )
+    ).scalars().all()
+    default_row = next((r for r in rows if r.is_default), None)
+    return RateCategoriesOutput(
+        items=[_rate_out(r) for r in rows],
+        has_default=default_row is not None,
+        default_code=default_row.code if default_row else None,
+    )
+
+
+def save_rate_category(session: Session, payload: SaveRateCategoryInput) -> RateCategoriesOutput:
+    begin_write(session)
+    code = payload.code.strip()
+    label = payload.label.strip()
+    currency = payload.currency.strip().upper()
+    if not code or not label or not currency:
+        raise _err(ErrorCode.INVALID_INPUT, "费率编码、名称与币种不能为空")
+    now = _utc_now()
+    if payload.is_default:
+        session.execute(
+            update(models.RateCategory).values(is_default=False, updated_at=now)
+        )
+    existing = session.execute(
+        select(models.RateCategory).where(models.RateCategory.code == code)
+    ).scalar_one_or_none()
+    if existing is None:
+        row = models.RateCategory(
+            id=uuid.uuid4(),
+            code=code,
+            label=label,
+            currency=currency,
+            hourly_rate_cents=payload.hourly_rate_cents,
+            position=payload.position,
+            is_default=payload.is_default,
+            created_at=now,
+            updated_at=now,
+        )
+        session.add(row)
+    else:
+        row = existing
+        row.label = label
+        row.currency = currency
+        row.hourly_rate_cents = payload.hourly_rate_cents
+        row.position = payload.position
+        row.is_default = payload.is_default
+        row.updated_at = now
+    session.flush()
+    audit.record(
+        session,
+        operation="time.rate_save",
+        target_type="rate_category",
+        target_id=row.id,
+        case_id=None,
+    )
+    session.commit()
+    return list_rate_categories(session)
+
+
+def export_case_time_csv(
+    session: Session,
+    payload: ExportCaseTimeInput,
+) -> tuple[bytes, str]:
+    case = session.get(models.Case, payload.case_id)
+    if case is None:
+        raise _err(ErrorCode.NOT_FOUND, "案件不存在")
+    rates = session.execute(
+        select(models.RateCategory).order_by(models.RateCategory.position.asc())
+    ).scalars().all()
+    default_rate = next((r for r in rates if r.is_default), None)
+    if default_rate is None:
+        raise WorkbenchError(
+            ErrorCode.INVALID_INPUT,
+            "首次导出工时表前请先配置默认费率类别",
+            details={"requires_rate_setup": True},
+        )
+    rate_by_code = {r.code: r for r in rates}
+    if payload.rate_category is not None and payload.rate_category not in rate_by_code:
+        raise _err(ErrorCode.INVALID_INPUT, f"费率类别不存在：{payload.rate_category}")
+
+    stmt = select(models.TimeEntry).where(
+        models.TimeEntry.case_id == payload.case_id,
+        models.TimeEntry.removed_at.is_(None),
+        or_(
+            models.TimeEntry.source == "manual",
+            models.TimeEntry.stopped_at.is_not(None),
+        ),
+    )
+    if payload.from_date is not None:
+        stmt = stmt.where(models.TimeEntry.work_date >= payload.from_date)
+    if payload.to_date is not None:
+        stmt = stmt.where(models.TimeEntry.work_date <= payload.to_date)
+    rows = session.execute(
+        stmt.order_by(
+            models.TimeEntry.work_date.asc(),
+            models.TimeEntry.created_at.asc(),
+            models.TimeEntry.id.asc(),
+        )
+    ).scalars().all()
+
+    export_rows: list[dict[str, object]] = []
+    for entry in rows:
+        effective_code = entry.rate_category or default_rate.code
+        if payload.rate_category is not None and effective_code != payload.rate_category:
+            continue
+        rate = rate_by_code.get(effective_code, default_rate)
+        rate_amount = (Decimal(rate.hourly_rate_cents) / Decimal(100)).quantize(Decimal("0.01"))
+        export_rows.append(
+            {
+                "work_date": entry.work_date.isoformat(),
+                "case_name": case.title,
+                "node_title": entry.node_title,
+                "hours": entry.hours,
+                "source": "计时" if entry.source == "timer" else "补录",
+                "rate_category": rate.label,
+                "rate_amount": rate_amount,
+            }
+        )
+    try:
+        content, media_type = time_export.format_time_entries(export_rows, fmt=payload.fmt)
+    except ValueError as exc:
+        raise _err(ErrorCode.INVALID_INPUT, str(exc)) from exc
+    audit.record(
+        session,
+        operation="time.export",
+        target_type="case",
+        target_id=payload.case_id,
+        case_id=payload.case_id,
+        commit=True,
+    )
+    return content, media_type

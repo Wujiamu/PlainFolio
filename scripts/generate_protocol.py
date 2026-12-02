@@ -17,6 +17,18 @@ OPERATIONS = [
      'DashboardDeadlinesInput', 'DashboardDeadlinesOutput'),
     ('dashboard_workload', 'get', '/api/v1/dashboard/workload',
      'WorkloadQuery', 'WorkloadProjectionOutput'),
+    ('dashboard_alerts', 'get', '/api/v1/dashboard/alerts',
+     'DashboardAlertsQuery', 'CaseAlertsOutput'),
+    ('case_alerts', 'get', '/api/v1/cases/{case_id}/alerts',
+     'CaseInput', 'CaseAlertsOutput'),
+    ('list_case_checklists', 'get', '/api/v1/cases/{case_id}/checklists',
+     'CaseInput', 'CaseChecklistsOutput'),
+    ('init_case_checklist', 'post', '/api/v1/cases/{case_id}/checklists/init',
+     'InitChecklistInput', 'StageChecklistOut'),
+    ('update_checklist_item', 'patch', '/api/v1/cases/{case_id}/checklists/{checklist_id}/items/{item_id}',
+     'UpdateChecklistItemInput', 'StageChecklistOut'),
+    ('remove_checklist_item', 'post', '/api/v1/cases/{case_id}/checklists/{checklist_id}/items/{item_id}/remove',
+     'RemoveChecklistItemInput', 'StageChecklistOut'),
     ('get_case', 'get', '/api/v1/cases/{case_id}', 'CaseInput', 'CaseOverview'),
     # 模块开关：前端据此隐藏页签并跳过必然 404 的请求。
     ('list_modules', 'get', '/api/v1/modules', 'ModulesQuery', 'ModulesOutput'),
@@ -96,6 +108,9 @@ OPERATIONS = [
     ('stop_timer', 'post', '/api/v1/cases/{case_id}/time/entries/{entry_id}/stop', 'StopTimerInput', 'TimeEntryOut'),
     ('add_time_entry', 'post', '/api/v1/cases/{case_id}/time/entries', 'AddTimeEntryInput', 'TimeEntryOut'),
     ('remove_time_entry', 'post', '/api/v1/cases/{case_id}/time/entries/{entry_id}/remove', 'RemoveTimeEntryInput', 'TimeEntryOut'),
+    ('list_time_rates', 'get', '/api/v1/time/rates', 'RateCategoriesQuery', 'RateCategoriesOutput'),
+    ('save_time_rate', 'post', '/api/v1/time/rates', 'SaveRateCategoryInput', 'RateCategoriesOutput'),
+    ('export_case_time', 'get', '/api/v1/cases/{case_id}/time/export', 'ExportCaseTimeInput', 'TimeDayOutput'),
     # 主体关系图（P3 入口）：HTTP 固定 actor=human；快照、客户同意、复核只在此暴露。
     ('get_graph_rules', 'get', '/api/v1/graph/rules', 'GraphRulesQuery', 'GraphRulesOutput'),
     ('get_graph_workspace', 'get', '/api/v1/cases/{case_id}/graphs', 'CaseInput', 'GraphWorkspace'),
@@ -189,7 +204,7 @@ MULTIPART = {
     'graph_import_table_preview_upload': 'file',
 }
 BINARY_RESPONSE = {'preview_file_version', 'preview_pdf_page', 'download_file_version',
-                   'export_evidence_catalog', 'export_evidence_bundle'}
+                   'export_evidence_catalog', 'export_evidence_bundle', 'export_case_time'}
 _, schema = models_json_schema([(model, 'serialization') for model in models] + [(model, 'validation') for model in models], ref_template='#/components/schemas/{model}')
 components = schema['$defs']
 doc = {'openapi': '3.1.0', 'info': {'title': 'Legal Workbench API contract', 'version': '0.1.0'}, 'paths': {}, 'components': {'schemas': components}}
@@ -237,7 +252,7 @@ for operation, method, path, input_name, output_name in OPERATIONS:
     if operation == 'export_chart_citations':
         item['responses']['200']['content'].update(
             {media: {'schema': {'type': 'string'}} for media in ('text/markdown', 'text/csv')})
-    if operation == 'export_evidence_catalog':
+    if operation in ('export_evidence_catalog', 'export_case_time'):
         item['responses']['200']['content'] = {'text/csv': {'schema': {'type': 'string'}}}
     if operation == 'export_evidence_bundle':
         item['responses']['200']['content'] = {'application/zip': {'schema': {'type': 'string', 'format': 'binary'}}}

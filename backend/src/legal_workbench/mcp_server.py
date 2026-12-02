@@ -27,17 +27,18 @@ from typing import Any, Callable, Literal
 
 from mcp.server.fastmcp import FastMCP
 
-from . import (agent_access, analysis, audit, cases, imports, inbox, jobs, materials, parsing,
-               progress, search, source_notes)
+from . import (agent_access, analysis, audit, cases, checklists, imports, inbox, jobs,
+               materials, parsing, progress, search, source_notes)
 from .config import load_settings
 from .db import get_session_factory
 from .errors import ErrorCode, WorkbenchError
 from .modules import ALL_MODULES, parse_enabled_modules
-from .schemas import (CreateAnnotationInput, ListAnnotationsInput, ReviewStatus,
-                      SearchMode, SearchScope, StatementKind, StrictCents,
+from .schemas import (CreateAnnotationInput, InitChecklistInput, ListAnnotationsInput,
+                      ReviewStatus, SearchMode, SearchScope, StatementKind, StrictCents,
                       AddNodeInput, AddRelationInput, InsertFragmentInput, LinkNodeInput,
                       LinkTarget, MoveNodeInput, NodeChanges, NodeRevisionInput,
-                      RemoveRelationInput, SetActiveStageInput, UnlinkInput, UpdateNodeInput)
+                      RemoveRelationInput, SetActiveStageInput, UnlinkInput,
+                      UpdateChecklistItemInput, UpdateNodeInput)
 from .storage import Storage
 
 if hasattr(sys.stderr, "reconfigure") and (
@@ -92,6 +93,9 @@ TOOL_MODULES: dict[str, tuple[str, ...]] = {
     "progress_link_annotation": ("progress",),
     "progress_remove_relation": ("progress",),
     "progress_unlink": ("progress",),
+    "list_case_checklists": ("progress",),
+    "init_case_checklist": ("progress",),
+    "update_checklist_item": ("progress",),
     # graph：主体关系图（快照冻结/恢复与客户同意不在此暴露）。
     "get_graph": ("graph",),
     "get_graph_rules": ("graph",),
@@ -652,6 +656,65 @@ def progress_unlink(case_id: str, link_id: str) -> dict[str, Any]:
     """解除进度节点的业务关联（审查：P3 入口覆盖）。"""
     payload = UnlinkInput(case_id=_uuid(case_id, "case_id"), link_id=_uuid(link_id, "link_id"))
     return _run(lambda s: progress.unlink_node(s, payload, actor="agent", entry="mcp")).model_dump(mode="json")
+
+
+@server.tool()
+@_case_guard
+def list_case_checklists(case_id: str) -> dict[str, Any]:
+    """读取案件阶段兜底文件核查清单与默认模板。"""
+    return _run(lambda s: checklists.list_case_checklists(
+        s, _uuid(case_id, "case_id"))).model_dump(mode="json")
+
+
+@server.tool()
+@_case_guard
+def init_case_checklist(
+    case_id: str,
+    stage_key: str,
+    progress_node_id: str | None = None,
+    title: str | None = None,
+    due_date: str | None = None,
+) -> dict[str, Any]:
+    """为指定阶段初始化兜底文件核查清单。"""
+    from datetime import date as date_cls
+
+    parsed_due = date_cls.fromisoformat(due_date) if due_date else None
+    payload = InitChecklistInput(
+        case_id=_uuid(case_id, "case_id"),
+        progress_node_id=_uuid(progress_node_id, "progress_node_id") if progress_node_id else None,
+        stage_key=stage_key,
+        title=title,
+        due_date=parsed_due,
+    )
+    return _run(lambda s: checklists.init_checklist(s, payload)).model_dump(mode="json")
+
+
+@server.tool()
+@_case_guard
+def update_checklist_item(
+    case_id: str,
+    checklist_id: str,
+    item_id: str,
+    expected_revision: int,
+    status: Literal["pending", "ready", "not_applicable"] | None = None,
+    linked_material_id: str | None = None,
+    clear_material: bool = False,
+    note: str | None = None,
+) -> dict[str, Any]:
+    """更新阶段核查项状态、关联材料或备注（需带 expected_revision CAS）。"""
+    kwargs: dict[str, Any] = {
+        "case_id": _uuid(case_id, "case_id"),
+        "checklist_id": _uuid(checklist_id, "checklist_id"),
+        "item_id": _uuid(item_id, "item_id"),
+        "expected_revision": expected_revision,
+        "status": status,
+        "linked_material_id": _uuid(linked_material_id, "linked_material_id") if linked_material_id else None,
+        "clear_material": clear_material,
+    }
+    if note is not None:
+        kwargs["note"] = note
+    payload = UpdateChecklistItemInput(**kwargs)
+    return _run(lambda s: checklists.update_item(s, payload)).model_dump(mode="json")
 
 
 # --- 主体关系图与证据目录（actor=agent, entry=mcp）--------------------------

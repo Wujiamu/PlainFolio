@@ -13,7 +13,7 @@ Agent writes become pending review; accept/revert are human-only.
 from __future__ import annotations
 
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import select, text
@@ -387,6 +387,35 @@ def _finish(session: Session, case_id: uuid.UUID,
 
 # --- commands ---------------------------------------------------------------
 
+def _sync_node_to_case_deadlines(session: Session, case_id: uuid.UUID, row: models.ProgressNode) -> None:
+    """When ``sync_deadline`` is requested, mirror a node's target date into ``cases.deadlines``."""
+    target_dt = row.date_end or row.date_start
+    if target_dt is None:
+        return
+    case_row = session.get(models.Case, case_id)
+    if case_row is None:
+        return
+    due_str = target_dt.astimezone(timezone(timedelta(hours=8))).date().isoformat()
+    entry = {
+        "title": row.title,
+        "due": due_str,
+        "kind": "external" if row.kind == "stage" else "internal",
+        "completed": row.state == "completed",
+    }
+    deadlines = [dict(item) for item in (case_row.deadlines or []) if isinstance(item, dict)]
+    replaced = False
+    for idx, existing in enumerate(deadlines):
+        if existing.get("title") == row.title:
+            deadlines[idx] = entry
+            replaced = True
+            break
+    if not replaced:
+        deadlines.append(entry)
+    case_row.deadlines = deadlines
+    case_row.revision += 1
+    session.flush()
+
+
 def add_node(session: Session, payload: AddNodeInput, *, actor: str, entry: str) -> ProgressSnapshot:
     rules = _begin(session, payload.case_id, actor, entry, "add_node")
     if actor == "agent" and not payload.request_key:
@@ -434,6 +463,8 @@ def add_node(session: Session, payload: AddNodeInput, *, actor: str, entry: str)
                          "after_rev": sibling.revision})
     session.flush()
     _enforce_single_active_stage(session, payload.case_id, row, actor, diff)
+    if payload.sync_deadline:
+        _sync_node_to_case_deadlines(session, payload.case_id, row)
     change = _record_change(session, payload.case_id, "add_node", actor, entry, diff)
     _audit(session, "add_node", payload.case_id, row.id)
     return _finish(session, payload.case_id, change.id)
@@ -477,6 +508,8 @@ def update_node(session: Session, payload: UpdateNodeInput, *, actor: str, entry
                  "before_rev": before_rev, "after_rev": row.revision})
     # K3：普通编辑把阶段设为进行中时联动原阶段（审查 07）。
     _enforce_single_active_stage(session, payload.case_id, row, actor, diff)
+    if changes.sync_deadline:
+        _sync_node_to_case_deadlines(session, payload.case_id, row)
     change = _record_change(session, payload.case_id, "update_node", actor, entry, diff)
     _audit(session, "update_node", payload.case_id, row.id)
     return _finish(session, payload.case_id, change.id)

@@ -4,11 +4,14 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
-from .. import cases, inbox, time_entries
+from .. import cases, checklists, inbox, time_entries
 from ..config import load_settings
-from ..schemas import (ArchiveCaseInput, CaseMetadataInput, CaseOverview, CaseScheduleInput,
+from ..schemas import (ArchiveCaseInput, CaseAlertsOutput, CaseChecklistsOutput,
+                       CaseMetadataInput, CaseOverview, CaseScheduleInput,
                        CreateCaseInput, CreateCaseOutput, DashboardDeadlinesOutput,
-                       DashboardOutput, ListCasesOutput, ReviewInboxDomain, ReviewInboxOutput,
+                       DashboardOutput, InitChecklistInput, ListCasesOutput,
+                       RemoveChecklistItemInput, ReviewInboxDomain, ReviewInboxOutput,
+                       StageChecklistOut, UpdateChecklistItemInput,
                        WorkloadProjectionOutput)
 from ..errors import ErrorCode, WorkbenchError
 from .ids import uuid_of
@@ -130,3 +133,69 @@ def review_inbox(
         offset=offset,
         limit=limit,
     )
+
+
+@router.get("/dashboard/alerts", response_model=CaseAlertsOutput)
+def dashboard_alerts(session: Session = Depends(get_db)) -> CaseAlertsOutput:
+    return checklists.list_deadline_alerts(session)
+
+
+@router.get("/cases/{case_id}/alerts", response_model=CaseAlertsOutput)
+def case_alerts(case_id: str, session: Session = Depends(get_db)) -> CaseAlertsOutput:
+    return checklists.list_deadline_alerts(session, case_id=uuid_of(case_id, "case_id"))
+
+
+@router.get("/cases/{case_id}/checklists", response_model=CaseChecklistsOutput)
+def list_checklists(case_id: str, session: Session = Depends(get_db)) -> CaseChecklistsOutput:
+    return checklists.list_case_checklists(session, uuid_of(case_id, "case_id"))
+
+
+@router.post("/cases/{case_id}/checklists/init", response_model=StageChecklistOut)
+def init_checklist(
+    case_id: str,
+    payload: InitChecklistInput,
+    session: Session = Depends(get_db),
+) -> StageChecklistOut:
+    if uuid_of(case_id, "case_id") != payload.case_id:
+        raise WorkbenchError(ErrorCode.CASE_MISMATCH, "案件标识不一致")
+    return checklists.init_checklist(session, payload)
+
+
+@router.patch(
+    "/cases/{case_id}/checklists/{checklist_id}/items/{item_id}",
+    response_model=StageChecklistOut,
+)
+def update_checklist_item(
+    case_id: str,
+    checklist_id: str,
+    item_id: str,
+    payload: UpdateChecklistItemInput,
+    session: Session = Depends(get_db),
+) -> StageChecklistOut:
+    if uuid_of(case_id, "case_id") != payload.case_id:
+        raise WorkbenchError(ErrorCode.CASE_MISMATCH, "案件标识不一致")
+    if uuid_of(checklist_id, "checklist_id") != payload.checklist_id:
+        raise WorkbenchError(ErrorCode.CASE_MISMATCH, "核查清单标识不一致")
+    if uuid_of(item_id, "item_id") != payload.item_id:
+        raise WorkbenchError(ErrorCode.CASE_MISMATCH, "核查项标识不一致")
+    return checklists.update_item(session, payload)
+
+
+@router.post(
+    "/cases/{case_id}/checklists/{checklist_id}/items/{item_id}/remove",
+    response_model=StageChecklistOut,
+)
+def remove_checklist_item(
+    case_id: str,
+    checklist_id: str,
+    item_id: str,
+    payload: RemoveChecklistItemInput,
+    session: Session = Depends(get_db),
+) -> StageChecklistOut:
+    if uuid_of(case_id, "case_id") != payload.case_id:
+        raise WorkbenchError(ErrorCode.CASE_MISMATCH, "案件标识不一致")
+    if uuid_of(checklist_id, "checklist_id") != payload.checklist_id:
+        raise WorkbenchError(ErrorCode.CASE_MISMATCH, "核查清单标识不一致")
+    if uuid_of(item_id, "item_id") != payload.item_id:
+        raise WorkbenchError(ErrorCode.CASE_MISMATCH, "核查项标识不一致")
+    return checklists.remove_item(session, payload)

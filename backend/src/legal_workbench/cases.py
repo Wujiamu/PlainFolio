@@ -364,6 +364,13 @@ def update_schedule(session: Session, payload: CaseScheduleInput) -> CaseOvervie
         deadlines=[item.model_dump(mode="json") for item in payload.deadlines])
     if not changed:
         raise WorkbenchError(ErrorCode.CONFLICT, "案件办理信息已变化")
+    audit.record(
+        session,
+        operation="case.schedule",
+        target_type="case",
+        target_id=payload.case_id,
+        case_id=payload.case_id,
+    )
     result = get_case(session, payload.case_id)
     session.commit()
     return result

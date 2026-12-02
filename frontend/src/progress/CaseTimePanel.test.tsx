@@ -8,7 +8,16 @@ vi.mock('../api/endpoints', async () => {
   const actual = await vi.importActual<typeof import('../api/endpoints')>('../api/endpoints');
   return {
     ...actual,
-    timeApi: { day: vi.fn(), start: vi.fn(), stop: vi.fn(), add: vi.fn(), remove: vi.fn() },
+    timeApi: {
+      day: vi.fn(),
+      start: vi.fn(),
+      stop: vi.fn(),
+      add: vi.fn(),
+      remove: vi.fn(),
+      rates: vi.fn(),
+      saveRate: vi.fn(),
+      exportCsv: vi.fn(),
+    },
   };
 });
 
@@ -50,6 +59,13 @@ describe('CaseTimePanel · 工时持久化', () => {
     vi.mocked(timeApi.stop).mockReset();
     vi.mocked(timeApi.add).mockReset();
     vi.mocked(timeApi.remove).mockReset();
+    vi.mocked(timeApi.rates).mockReset().mockResolvedValue({
+      items: [],
+      has_default: false,
+      default_code: null,
+    } as never);
+    vi.mocked(timeApi.saveRate).mockReset();
+    vi.mocked(timeApi.exportCsv).mockReset();
   });
 
   it('开始计时后显示运行中记录，停止时调用 stop', async () => {
@@ -111,5 +127,49 @@ describe('CaseTimePanel · 工时持久化', () => {
     await waitFor(() => expect(timeApi.day).toHaveBeenCalled());
     expect(await screen.findByText('没有进行中的计时。')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '停止（按实际）' })).toBeNull();
+  });
+
+  it('首次导出未配置默认费率时弹窗设置，保存默认费率后自动继续导出，旁边保留常驻设置入口', async () => {
+    vi.mocked(timeApi.day).mockResolvedValue(dayOf([]) as never);
+    vi.mocked(timeApi.rates).mockResolvedValue({
+      items: [],
+      has_default: false,
+      default_code: null,
+    } as never);
+    vi.mocked(timeApi.saveRate).mockResolvedValue({
+      items: [
+        {
+          id: 'r1',
+          code: 'partner',
+          label: '主办律师',
+          currency: 'CNY',
+          hourly_rate_cents: 200000,
+          position: 0,
+          is_default: true,
+          created_at: '2026-12-01T00:00:00Z',
+          updated_at: '2026-12-01T00:00:00Z',
+        },
+      ],
+      has_default: true,
+      default_code: 'partner',
+    } as never);
+    const createObjectURL = vi.fn(() => 'blob:mock-csv');
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal('URL', { createObjectURL, revokeObjectURL });
+    vi.mocked(timeApi.exportCsv).mockResolvedValue(new Blob(['csv']) as never);
+
+    setup();
+    await waitFor(() => expect(timeApi.day).toHaveBeenCalled());
+    expect(screen.getByRole('button', { name: '费率设置' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '导出工时 CSV' }));
+    const dialog = await screen.findByRole('dialog', { name: '费率类别设置' });
+    expect(dialog).toBeTruthy();
+    expect(timeApi.exportCsv).not.toHaveBeenCalled();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存并导出' }));
+    await waitFor(() => expect(timeApi.saveRate).toHaveBeenCalled());
+    await waitFor(() => expect(timeApi.exportCsv).toHaveBeenCalledWith('case-1'));
+    vi.unstubAllGlobals();
   });
 });

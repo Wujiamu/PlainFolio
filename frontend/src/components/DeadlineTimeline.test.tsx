@@ -11,7 +11,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { DeadlineTimeline } from './DeadlineTimeline';
-import type { DashboardDeadlineItem } from '../api/endpoints';
+import type { ChecklistAlertOut, DashboardDeadlineItem } from '../api/endpoints';
 
 const TODAY = '2026-11-21';
 
@@ -184,5 +184,32 @@ describe('DeadlineTimeline', () => {
     renderTimeline([]);
     expect(screen.getByText('该窗口内没有未完成期限。')).toBeTruthy();
     expect(screen.getByText(/窗口内 0 项/)).toBeTruthy();
+  });
+
+  it('存在 7/3/0 天或已逾期的阶段兜底必交文件预警时展示横幅并指向进度页', () => {
+    const alerts: ChecklistAlertOut[] = [
+      {
+        case_id: 'case-today-a',
+        case_title: 'TEST-ONLY 今日甲案',
+        checklist_id: 'cl-1',
+        stage_key: 'hearing',
+        title: '一审开庭核查清单',
+        due_date: '2026-11-21',
+        days_remaining: 0,
+        tier: 'due_today',
+        pending_required_count: 2,
+        pending_titles: ['质证意见书', '出庭通知书'],
+      },
+    ];
+    render(
+      <MemoryRouter>
+        <DeadlineTimeline items={ITEMS} today={TODAY} caseTotal={7} checklistAlerts={alerts} />
+      </MemoryRouter>,
+    );
+    const banner = screen.getByRole('region', { name: '阶段兜底文件预警' });
+    expect(within(banner).getByText('今日到期')).toBeTruthy();
+    expect(within(banner).getByText('TEST-ONLY 今日甲案').getAttribute('href'))
+      .toBe('/cases/case-today-a?view=progress');
+    expect(within(banner).getByText(/质证意见书、出庭通知书/)).toBeTruthy();
   });
 });

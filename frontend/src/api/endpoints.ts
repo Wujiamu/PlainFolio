@@ -50,6 +50,15 @@ export type GraphTemplateListOut = Schemas['GraphTemplateListOutput-Output'];
 export type GraphTemplateOut = GraphTemplateListOut['items'][number];
 export type MaterialImpactOut = Schemas['MaterialImpactOutput'];
 export type TopologyAuditOut = Schemas['TopologyAuditOutput'];
+export type ChecklistItemStatus = Schemas['StageChecklistItemOut']['status'];
+export type StageChecklistItemOut = Schemas['StageChecklistItemOut'];
+export type StageChecklistOut = Schemas['StageChecklistOut'];
+export type ChecklistTemplateOut = Schemas['ChecklistTemplateOut'];
+export type CaseChecklistsOutput = Schemas['CaseChecklistsOutput-Output'];
+export type ChecklistAlertOut = Schemas['ChecklistAlertOut'];
+export type CaseAlertsOutput = Schemas['CaseAlertsOutput'];
+export type RateCategoryOut = Schemas['RateCategoryOut'];
+export type RateCategoriesOutput = Schemas['RateCategoriesOutput'];
 
 export interface CaseListFilters {
   q?: string;
@@ -80,6 +89,10 @@ export const casesApi = {
   /** 首页跨案期限时间轴：全部未归档案件的期限，不分页（不受 dashboard 50 条限制）。 */
   deadlines: (signal?: AbortSignal) =>
     api.get<DashboardDeadlinesOutput>('/api/v1/dashboard/deadlines', signal),
+  dashboardAlerts: (signal?: AbortSignal) =>
+    api.get<CaseAlertsOutput>('/api/v1/dashboard/alerts', signal),
+  alerts: (caseId: string, signal?: AbortSignal) =>
+    api.get<CaseAlertsOutput>(`/api/v1/cases/${caseId}/alerts`, signal),
   overview: (caseId: string, signal?: AbortSignal) =>
     api.get<CaseOverview>(`/api/v1/cases/${caseId}`, signal),
   updateMetadata: (caseId: string, body: Omit<Schemas['CaseMetadataInput'], 'case_id'>) =>
@@ -136,22 +149,72 @@ export const modulesApi = {
     api.get<Schemas['ModulesOutput']>('/api/v1/modules', signal),
 };
 
-/** 工时（P2 持久化）：计时/补录/日视图/按标题汇总。 */
+/** 工时（P2 持久化）：计时/补录/日视图/按标题汇总/费率与导出。 */
 export const timeApi = {
   day: (caseId: string, workDate: string, signal?: AbortSignal) =>
     api.get<TimeDayOutput>(`/api/v1/cases/${caseId}/time${query({ work_date: workDate })}`,
       signal),
-  start: (caseId: string, body: { node_id?: string | null; node_title: string }) =>
+  start: (caseId: string, body: { node_id?: string | null; node_title: string;
+                                  rate_category?: string | null }) =>
     api.post<TimeEntryOut>(`/api/v1/cases/${caseId}/time/start`, { case_id: caseId, ...body }),
   stop: (caseId: string, entryId: string) =>
     api.post<TimeEntryOut>(`/api/v1/cases/${caseId}/time/entries/${entryId}/stop`,
       { case_id: caseId, entry_id: entryId }),
   add: (caseId: string, body: { node_id?: string | null; node_title: string; hours: number;
-                                work_date: string; note?: string | null }) =>
+                                work_date: string; note?: string | null;
+                                rate_category?: string | null }) =>
     api.post<TimeEntryOut>(`/api/v1/cases/${caseId}/time/entries`, { case_id: caseId, ...body }),
   remove: (caseId: string, entryId: string) =>
     api.post<TimeEntryOut>(`/api/v1/cases/${caseId}/time/entries/${entryId}/remove`,
       { case_id: caseId, entry_id: entryId }),
+  rates: (signal?: AbortSignal) =>
+    api.get<RateCategoriesOutput>('/api/v1/time/rates', signal),
+  saveRate: (body: {
+    code: string; label: string; currency?: string;
+    hourly_rate_cents: number; position?: number; is_default?: boolean;
+  }) =>
+    api.post<RateCategoriesOutput>('/api/v1/time/rates', body),
+  exportCsv: (
+    caseId: string,
+    params?: { from_date?: string; to_date?: string; rate_category?: string },
+    signal?: AbortSignal,
+  ) =>
+    api.blob(`/api/v1/cases/${caseId}/time/export${query({
+      from_date: params?.from_date,
+      to_date: params?.to_date,
+      rate_category: params?.rate_category,
+      fmt: 'csv',
+    })}`, signal),
+};
+
+export const checklistsApi = {
+  list: (caseId: string, signal?: AbortSignal) =>
+    api.get<CaseChecklistsOutput>(`/api/v1/cases/${caseId}/checklists`, signal),
+  init: (caseId: string, body: {
+    stage_key: string;
+    progress_node_id?: string | null;
+    title?: string | null;
+    due_date?: string | null;
+  }) =>
+    api.post<StageChecklistOut>(`/api/v1/cases/${caseId}/checklists/init`,
+      { case_id: caseId, ...body }),
+  updateItem: (caseId: string, checklistId: string, itemId: string, body: {
+    expected_revision: number;
+    status?: ChecklistItemStatus;
+    linked_material_id?: string | null;
+    clear_material?: boolean;
+    note?: string | null;
+    title?: string;
+    required?: boolean;
+  }) =>
+    api.patch<StageChecklistOut>(
+      `/api/v1/cases/${caseId}/checklists/${checklistId}/items/${itemId}`,
+      { case_id: caseId, checklist_id: checklistId, item_id: itemId, ...body }),
+  removeItem: (caseId: string, checklistId: string, itemId: string, expectedRevision: number) =>
+    api.post<StageChecklistOut>(
+      `/api/v1/cases/${caseId}/checklists/${checklistId}/items/${itemId}/remove`,
+      { case_id: caseId, checklist_id: checklistId, item_id: itemId,
+        expected_revision: expectedRevision }),
 };
 
 export const materialsApi = {
@@ -574,7 +637,9 @@ export const progressApi = {
     api.get<ProgressSnapshot>(`/api/v1/cases/${caseId}/progress`, signal),
   seqs: (caseId: string, signal?: AbortSignal) =>
     api.get<ChangeSeqsOutput>(`/api/v1/cases/${caseId}/changes/seq`, signal),
-  addNode: (caseId: string, body: Omit<Schemas['AddNodeInput'], 'case_id'>) =>
+  addNode: (caseId: string, body: Omit<Schemas['AddNodeInput'], 'case_id' | 'sync_deadline'> & {
+    sync_deadline?: boolean;
+  }) =>
     api.post<ProgressSnapshot>(`/api/v1/cases/${caseId}/progress/nodes`, { case_id: caseId, ...body }),
   updateNode: (caseId: string, nodeId: string, expectedRevision: number,
                changes: Schemas['NodeChanges']) =>

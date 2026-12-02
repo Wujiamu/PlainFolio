@@ -9,7 +9,17 @@ vi.mock('../api/endpoints', async () => {
   const actual = await vi.importActual<typeof import('../api/endpoints')>('../api/endpoints');
   return {
     ...actual,
-    casesApi: { ...actual.casesApi, overview: vi.fn(), archive: vi.fn(), unarchive: vi.fn() },
+    casesApi: {
+      ...actual.casesApi,
+      overview: vi.fn(),
+      archive: vi.fn(),
+      unarchive: vi.fn(),
+      alerts: vi.fn().mockResolvedValue({ as_of: '2026-12-02', alerts: [] }),
+    },
+    checklistsApi: {
+      ...actual.checklistsApi,
+      list: vi.fn().mockResolvedValue({ checklists: [], templates: [] }),
+    },
     materialsApi: { ...actual.materialsApi, list: vi.fn() },
     progressApi: {
       ...actual.progressApi,

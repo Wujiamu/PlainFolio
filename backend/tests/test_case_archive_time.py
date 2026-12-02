@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 from sqlalchemy import select
 
-from legal_workbench import materials, models, progress, time_entries
+from legal_workbench import materials, mcp_server, models, progress, time_entries
 from legal_workbench.errors import ErrorCode, WorkbenchError
 from legal_workbench.schemas import AddNodeInput, StopTimerInput
 
@@ -346,3 +346,65 @@ def test_dashboard_workload_endpoint_aggregates_hours_and_crowded_deadlines(clie
     day = next(d for d in body["calendar_days"] if d["date"] == "2026-12-15")
     assert day["crowded"] is True
     assert day["count"] == 2
+
+
+def test_time_rate_setup_gate_csv_export_formula_safety_and_mcp_absence(client, db):
+    case_id = new_case(client, "TEST-ONLY 工时导出案件")
+    case_uuid = uuid.UUID(case_id)
+
+    # 1. 未配置默认费率前，首次导出必须被门禁拦截（提示弹出费率设置）
+    blocked = client.get(f"/api/v1/cases/{case_id}/time/export")
+    assert blocked.status_code == 422, blocked.text
+    blocked_body = blocked.json()
+    assert blocked_body["code"] == "invalid_input"
+    assert blocked_body["details"]["requires_rate_setup"] is True
+
+    # 2. 保存默认费率，校验 has_default 与审计
+    saved = client.post(
+        "/api/v1/time/rates",
+        json={
+            "code": "partner",
+            "label": "主办律师",
+            "currency": "CNY",
+            "hourly_rate_cents": 200000,
+            "position": 0,
+            "is_default": True,
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["has_default"] is True
+    assert saved.json()["default_code"] == "partner"
+
+    rates = client.get("/api/v1/time/rates")
+    assert rates.status_code == 200
+    assert len(rates.json()["items"]) == 1
+
+    # 3. 写入带潜在 CSV 公式注入字符的工时记录并导出
+    entry_resp = client.post(
+        f"/api/v1/cases/{case_id}/time/entries",
+        json={
+            "case_id": case_id,
+            "node_title": "=SUM(A1)",
+            "hours": 1.5,
+            "work_date": "2026-12-03",
+        },
+    )
+    assert entry_resp.status_code == 200, entry_resp.text
+    assert entry_resp.json()["rate_category"] == "partner"
+
+    exported = client.get(f"/api/v1/cases/{case_id}/time/export")
+    assert exported.status_code == 200, exported.text
+    assert exported.headers["content-type"].startswith("text/csv")
+    text = exported.content.decode("utf-8-sig")
+    assert "'=SUM(A1)" in text
+    assert "主办律师" in text
+    assert "3000.00" in text
+
+    ops = set(
+        db.execute(select(models.AuditEvent.operation)).scalars().all()
+    )
+    assert {"time.rate_save", "time.export"} <= ops
+
+    # 4. MCP 依然不得暴露任何工时写/费率/导出工具
+    mcp_names = {t.name for t in mcp_server.server._tool_manager.list_tools()}
+    assert not any("time" in name or "rate" in name for name in mcp_names)

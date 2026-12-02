@@ -59,6 +59,12 @@ OPERATIONS = (
     "time.stop",
     "time.add",
     "time.remove",
+    "case.schedule",
+    "checklist.create",
+    "checklist.update_item",
+    "checklist.remove_item",
+    "time.rate_save",
+    "time.export",
     # 案件主体关系图（0007）。冻结/恢复、客户同意与复核只在人工入口产生。
     "graph.add_entity",
     "graph.update_entity",

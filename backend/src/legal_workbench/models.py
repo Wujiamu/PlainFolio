@@ -24,6 +24,7 @@ from sqlalchemy import (
     Integer,
     Numeric,
     SmallInteger,
+    String,
     Text,
     UniqueConstraint,
     func,
@@ -462,6 +463,8 @@ class AuditEvent(Base):
             "'progress.accept_change', 'progress.accept_all', 'progress.revert_change', "
             "'case.archive', 'case.unarchive', 'time.start', 'time.stop', "
             "'time.add', 'time.remove', "
+            "'case.schedule', 'checklist.create', 'checklist.update_item', "
+            "'checklist.remove_item', 'time.rate_save', 'time.export', "
             "'graph.add_entity', 'graph.update_entity', 'graph.remove_entity', "
             "'graph.restore_entity', 'graph.add_alias', 'graph.remove_alias', "
             "'graph.add_relation', 'graph.update_relation', 'graph.remove_relation', "
@@ -805,6 +808,7 @@ class TimeEntry(Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     note: Mapped[str | None] = mapped_column(Text)
+    rate_category: Mapped[str | None] = mapped_column(String(64))
     created_by: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now())
@@ -1318,4 +1322,100 @@ class EvidenceChange(Base):
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     reverted_by: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True))
     created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+# --- 费率类别与阶段兜底核查清单（0010_schedule_checklists_rates） ----------------
+
+CHECKLIST_ITEM_STATUSES = ("pending", "ready", "not_applicable")
+
+
+class RateCategory(Base):
+    __tablename__ = "rate_categories"
+    __table_args__ = (
+        UniqueConstraint("code", name="uq_rate_categories_code"),
+        CheckConstraint("char_length(code) BETWEEN 1 AND 64", name="ck_rate_categories_code"),
+        CheckConstraint("char_length(label) BETWEEN 1 AND 120", name="ck_rate_categories_label"),
+        CheckConstraint("hourly_rate_cents >= 0", name="ck_rate_categories_rate"),
+        CheckConstraint("position >= 0", name="ck_rate_categories_position"),
+    )
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    code: Mapped[str] = mapped_column(Text, nullable=False)
+    label: Mapped[str] = mapped_column(Text, nullable=False)
+    currency: Mapped[str] = mapped_column(Text, nullable=False, server_default=sa_text("'CNY'"))
+    hourly_rate_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    position: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa_text("0"))
+    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa_text("false"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class StageChecklist(Base):
+    __tablename__ = "stage_checklists"
+    __table_args__ = (
+        ForeignKeyConstraint(["case_id"], ["cases.id"], name="fk_stage_checklists_case"),
+        ForeignKeyConstraint(
+            ["case_id", "progress_node_id"],
+            ["progress_nodes.case_id", "progress_nodes.id"],
+            name="fk_stage_checklists_node",
+        ),
+        UniqueConstraint("case_id", "id", name="uq_stage_checklists_case_id"),
+        CheckConstraint("char_length(title) BETWEEN 1 AND 200", name="ck_stage_checklists_title"),
+        CheckConstraint("revision >= 0", name="ck_stage_checklists_revision"),
+        Index("ix_stage_checklists_case", "case_id"),
+    )
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    case_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    progress_node_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True))
+    stage_key: Mapped[str] = mapped_column(Text, nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    due_date: Mapped[date | None] = mapped_column(Date)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa_text("0"))
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class StageChecklistItem(Base):
+    __tablename__ = "stage_checklist_items"
+    __table_args__ = (
+        ForeignKeyConstraint(["case_id"], ["cases.id"], name="fk_stage_checklist_items_case"),
+        ForeignKeyConstraint(
+            ["case_id", "checklist_id"],
+            ["stage_checklists.case_id", "stage_checklists.id"],
+            name="fk_stage_checklist_items_checklist",
+        ),
+        ForeignKeyConstraint(
+            ["case_id", "linked_material_id"],
+            ["materials.case_id", "materials.id"],
+            name="fk_stage_checklist_items_material",
+        ),
+        UniqueConstraint("case_id", "id", name="uq_stage_checklist_items_case_id"),
+        enum_check("status", CHECKLIST_ITEM_STATUSES, "ck_stage_checklist_items_status"),
+        CheckConstraint("char_length(title) BETWEEN 1 AND 200", name="ck_stage_checklist_items_title"),
+        CheckConstraint("position >= 0", name="ck_stage_checklist_items_position"),
+        CheckConstraint("revision >= 0", name="ck_stage_checklist_items_revision"),
+        Index("ix_stage_checklist_items_checklist", "case_id", "checklist_id"),
+    )
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    case_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    checklist_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    required: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa_text("true"))
+    status: Mapped[str] = mapped_column(Text, nullable=False, server_default=sa_text("'pending'"))
+    linked_material_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True))
+    note: Mapped[str | None] = mapped_column(Text)
+    position: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa_text("0"))
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, server_default=sa_text("0"))
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now())

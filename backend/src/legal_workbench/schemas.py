@@ -747,6 +747,7 @@ class NodeChanges(Contract):
     note: str | None = Field(default=None, max_length=4000)
     date_start: date | None = None
     date_end: date | None = None
+    sync_deadline: bool = False
 
 
 class AddNodeInput(CaseInput):
@@ -758,6 +759,7 @@ class AddNodeInput(CaseInput):
     note: str | None = Field(default=None, max_length=4000)
     date_start: date | None = None
     date_end: date | None = None
+    sync_deadline: bool = False
     request_key: str | None = None
 
 
@@ -848,12 +850,14 @@ class TimeEntryOut(Contract):
     started_at: UtcDatetime | None
     stopped_at: UtcDatetime | None
     note: str | None
+    rate_category: str | None = None
     created_at: UtcDatetime
 
 
 class StartTimerInput(CaseInput):
     node_id: UUID | None = None
     node_title: str = Field(min_length=1, max_length=200)
+    rate_category: str | None = Field(default=None, max_length=64)
 
 
 class StopTimerInput(CaseInput):
@@ -866,6 +870,7 @@ class AddTimeEntryInput(CaseInput):
     hours: float = Field(gt=0, le=24)
     work_date: date
     note: str | None = Field(default=None, max_length=2000)
+    rate_category: str | None = Field(default=None, max_length=64)
 
 
 class RemoveTimeEntryInput(CaseInput):
@@ -2076,3 +2081,147 @@ class ApplyGraphTemplateInput(CaseInput):
     graph_id: UUID
     template_key: str = Field(min_length=1, max_length=80)
     request_key: str | None = Field(default=None, max_length=120)
+
+
+# --- 阶段兜底文件核查清单与工时费率/导出（0010_schedule_checklists_rates） --------
+
+ChecklistItemStatus = Literal["pending", "ready", "not_applicable"]
+DeadlineAlertTier = Literal["overdue", "due_today", "due_3d", "due_7d"]
+
+
+class ChecklistTemplateItemOut(Contract):
+    title: str
+    required: bool
+
+
+class ChecklistTemplateOut(Contract):
+    stage_key: str
+    title: str
+    keywords: list[str]
+    items: list[ChecklistTemplateItemOut]
+
+
+class StageChecklistItemOut(Contract):
+    id: UUID
+    case_id: UUID
+    checklist_id: UUID
+    title: str
+    required: bool
+    status: ChecklistItemStatus
+    linked_material_id: UUID | None
+    note: str | None
+    position: int = Field(ge=0)
+    revision: int = Field(ge=0)
+    removed_at: UtcDatetime | None
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+
+
+class StageChecklistOut(Contract):
+    id: UUID
+    case_id: UUID
+    progress_node_id: UUID | None
+    stage_key: str
+    title: str
+    due_date: date | None
+    revision: int = Field(ge=0)
+    removed_at: UtcDatetime | None
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+    items: list[StageChecklistItemOut]
+
+
+class CaseChecklistsOutput(Contract):
+    checklists: list[StageChecklistOut]
+    templates: list[ChecklistTemplateOut]
+
+
+class InitChecklistItemIn(Contract):
+    title: str = Field(min_length=1, max_length=200)
+    required: bool = True
+
+
+class InitChecklistInput(CaseInput):
+    progress_node_id: UUID | None = None
+    stage_key: str = Field(min_length=1, max_length=80)
+    title: str | None = Field(default=None, max_length=200)
+    due_date: date | None = None
+    items: list[InitChecklistItemIn] | None = None
+
+
+class UpdateChecklistItemInput(CaseInput):
+    checklist_id: UUID
+    item_id: UUID
+    expected_revision: int = Field(ge=0)
+    status: ChecklistItemStatus | None = None
+    linked_material_id: UUID | None = None
+    clear_material: bool = False
+    note: str | None = Field(default=None, max_length=2000)
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    required: bool | None = None
+
+
+class RemoveChecklistItemInput(CaseInput):
+    checklist_id: UUID
+    item_id: UUID
+    expected_revision: int = Field(ge=0)
+
+
+class ChecklistAlertOut(Contract):
+    case_id: UUID
+    case_title: str
+    checklist_id: UUID
+    stage_key: str
+    title: str
+    due_date: date
+    days_remaining: int
+    tier: DeadlineAlertTier
+    pending_required_count: int = Field(ge=0)
+    pending_titles: list[str]
+
+
+class CaseAlertsOutput(Contract):
+    as_of: date
+    alerts: list[ChecklistAlertOut]
+
+
+class DashboardAlertsQuery(Contract):
+    pass
+
+
+class RateCategoryOut(Contract):
+    id: UUID
+    code: str
+    label: str
+    currency: str
+    hourly_rate_cents: int = Field(ge=0)
+    position: int = Field(ge=0)
+    is_default: bool
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+
+
+class RateCategoriesOutput(Contract):
+    items: list[RateCategoryOut]
+    has_default: bool
+    default_code: str | None
+
+
+class SaveRateCategoryInput(Contract):
+    code: str = Field(min_length=1, max_length=64)
+    label: str = Field(min_length=1, max_length=120)
+    currency: str = Field(default="CNY", min_length=1, max_length=12)
+    hourly_rate_cents: int = Field(ge=0)
+    position: int = Field(default=0, ge=0)
+    is_default: bool = False
+
+
+class RateCategoriesQuery(Contract):
+    pass
+
+
+class ExportCaseTimeInput(CaseInput):
+    from_date: date | None = None
+    to_date: date | None = None
+    rate_category: str | None = Field(default=None, max_length=64)
+    fmt: Literal["csv"] = "csv"

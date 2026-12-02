@@ -4,7 +4,7 @@ import { describeError } from '../api/client';
 import type { Page } from '../api/client';
 import { casesApi } from '../api/endpoints';
 import type {
-  CaseDeadlineFilter, CaseListFilters, CaseOverview, CaseSortBy, CaseSortDir,
+  CaseAlertsOutput, CaseDeadlineFilter, CaseListFilters, CaseOverview, CaseSortBy, CaseSortDir,
   CaseSummary, CaseWorkStatus, DashboardDeadlinesOutput, Deadline,
 } from '../api/endpoints';
 import { AppBrand, ThemeSwitcher } from '../components/BrandMark';
@@ -49,6 +49,7 @@ export function CasesPage() {
   const [error, setError] = useState('');
   const [timeline, setTimeline] = useState<DashboardDeadlinesOutput | null>(null);
   const [timelineError, setTimelineError] = useState('');
+  const [alerts, setAlerts] = useState<CaseAlertsOutput | null>(null);
   const [createError, setCreateError] = useState('');
   const [title, setTitle] = useState('');
   const [caseNumber, setCaseNumber] = useState('');
@@ -115,6 +116,11 @@ export function CasesPage() {
       .catch((cause: unknown) => {
         if (!controller.signal.aborted) setTimelineError(describeError(cause));
       });
+    if (casesApi.dashboardAlerts) {
+      casesApi.dashboardAlerts(controller.signal)
+        .then((result) => { if (!controller.signal.aborted) setAlerts(result); })
+        .catch(() => { /* 非阻塞兜底预警 */ });
+    }
     return () => controller.abort();
   }, [attempt]);
 
@@ -248,7 +254,8 @@ export function CasesPage() {
           ? <ErrorState message={timelineError} onRetry={() => setAttempt((value) => value + 1)} />
           : timeline
             ? <DeadlineTimeline items={timeline.items} today={timeline.as_of}
-                                caseTotal={timeline.case_total} />
+                                caseTotal={timeline.case_total}
+                                checklistAlerts={alerts?.alerts} />
             : <LoadingState label="期限时间轴加载中…" />
       )}
       {page ? <section className="case-register" aria-label={showArchived ? '已归档案件列表' : '案件列表'}>

@@ -3,9 +3,10 @@
  * 由案件进度页的「工时」按钮弹出；归档后只读。
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { describeError } from '../api/client';
+import { ApiError, describeError } from '../api/client';
 import { timeApi } from '../api/endpoints';
-import type { TimeDayOutput, TimeEntryOut } from '../api/endpoints';
+import type { RateCategoryOut, TimeDayOutput, TimeEntryOut } from '../api/endpoints';
+import { RateSettingsDialog } from './RateSettingsDialog';
 import type { ProgressNode } from './types';
 
 const QUICK_HOURS = [0.25, 0.5, 1, 2];
@@ -29,12 +30,31 @@ export function CaseTimePanel({ caseId, nodes, readOnly }: {
   const [running, setRunning] = useState<TimeEntryOut[]>([]);
   const [summary, setSummary] = useState<SummaryRow[]>([]);
   const [nodeId, setNodeId] = useState('');
+  const [rates, setRates] = useState<RateCategoryOut[]>([]);
+  const [rateCode, setRateCode] = useState('');
+  const [rateDialogOpen, setRateDialogOpen] = useState(false);
+  const [requireDefaultForExport, setRequireDefaultForExport] = useState(false);
+  const [exportStatus, setExportStatus] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [tick, setTick] = useState(0);
 
   const options = useMemo(
     () => nodes.filter((node) => node.removed_at === null), [nodes]);
+
+  useEffect(() => {
+    if (!timeApi.rates) return;
+    const controller = new AbortController();
+    timeApi.rates(controller.signal)
+      .then((out) => {
+        if (!controller.signal.aborted) {
+          setRates(out.items);
+          setRateCode(out.default_code ?? '');
+        }
+      })
+      .catch(() => { /* 费率列表读取失败不阻塞日常计时 */ });
+    return () => controller.abort();
+  }, []);
 
   const loadDay = useCallback(async (which: string) => {
     const out = await timeApi.day(caseId, which);
@@ -88,6 +108,53 @@ export function CaseTimePanel({ caseId, nodes, readOnly }: {
 
   const totalAll = summary.reduce((sum, row) => sum + row.hours, 0);
 
+  async function downloadCsv() {
+    setBusy(true);
+    setError('');
+    setExportStatus('');
+    try {
+      const blob = await timeApi.exportCsv(caseId);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = '工时表.csv';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      setExportStatus('工时 CSV 已导出。');
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.details?.requires_rate_setup) {
+        setRequireDefaultForExport(true);
+        setRateDialogOpen(true);
+      } else {
+        setError(describeError(cause));
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleExportClick() {
+    if (!timeApi.exportCsv) return;
+    setError('');
+    setExportStatus('');
+    if (timeApi.rates) {
+      try {
+        const currentRates = await timeApi.rates();
+        setRates(currentRates.items);
+        if (!currentRates.has_default) {
+          setRequireDefaultForExport(true);
+          setRateDialogOpen(true);
+          return;
+        }
+      } catch {
+        // 如果检查接口失败，继续交由导出接口本身做服务端门禁
+      }
+    }
+    await downloadCsv();
+  }
+
   return (
     <section className="progress-time" aria-label="工时记录">
       <header className="progress-review-head">
@@ -97,8 +164,28 @@ export function CaseTimePanel({ caseId, nodes, readOnly }: {
           <button type="button" aria-pressed={tab === 'day'} onClick={() => setTab('day')}>日视图</button>
           <button type="button" aria-pressed={tab === 'summary'} onClick={() => setTab('summary')}>按标题汇总</button>
         </div>
+        <div className="work-actions">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setRequireDefaultForExport(false);
+              setRateDialogOpen(true);
+            }}
+          >
+            费率设置
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleExportClick()}
+          >
+            导出工时 CSV
+          </button>
+        </div>
       </header>
       {readOnly ? <p className="muted">案件已归档，工时只读。</p> : null}
+      {exportStatus ? <p role="status" className="progress-notice">{exportStatus}</p> : null}
       {error ? <p role="alert" className="progress-error">错误：{error}</p> : null}
       {tab === 'timer' ? (
         <>
@@ -110,9 +197,29 @@ export function CaseTimePanel({ caseId, nodes, readOnly }: {
                 {options.map((node) => <option key={node.id} value={node.id}>{node.title}</option>)}
               </select>
             </label>
+            {rates.length > 0 ? (
+              <label htmlFor="time-rate-category">费率类别
+                <select
+                  id="time-rate-category"
+                  value={rateCode}
+                  disabled={readOnly}
+                  onChange={(event) => setRateCode(event.target.value)}
+                >
+                  <option value="">跟随默认费率</option>
+                  {rates.map((r) => (
+                    <option key={r.id} value={r.code}>
+                      {r.label}（{(r.hourly_rate_cents / 100).toFixed(2)} {r.currency}/h）
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
             <button type="button" disabled={readOnly || busy || !nodeId}
               onClick={() => void act(() => timeApi.start(caseId, {
-                node_id: nodeId, node_title: selectedTitle() }))}>开始计时</button>
+                node_id: nodeId,
+                node_title: selectedTitle(),
+                ...(rateCode ? { rate_category: rateCode } : {}),
+              }))}>开始计时</button>
           </div>
           {running.length > 0 ? (
             <ul className="time-running">
@@ -134,7 +241,12 @@ export function CaseTimePanel({ caseId, nodes, readOnly }: {
               {QUICK_HOURS.map((hours) => (
                 <button key={hours} type="button" disabled={readOnly || busy || !nodeId}
                   onClick={() => void act(() => timeApi.add(caseId, {
-                    node_id: nodeId, node_title: selectedTitle(), hours, work_date: date }))}>
+                    node_id: nodeId,
+                    node_title: selectedTitle(),
+                    hours,
+                    work_date: date,
+                    ...(rateCode ? { rate_category: rateCode } : {}),
+                  }))}>
                   {hours}h
                 </button>
               ))}
@@ -182,6 +294,25 @@ export function CaseTimePanel({ caseId, nodes, readOnly }: {
           )}
         </>
       ) : null}
+      <RateSettingsDialog
+        open={rateDialogOpen}
+        requireDefaultNotice={requireDefaultForExport}
+        rates={rates}
+        onClose={() => {
+          setRateDialogOpen(false);
+          setRequireDefaultForExport(false);
+        }}
+        onSaved={(updated, continueExport) => {
+          setRates(updated);
+          const def = updated.find((r) => r.is_default);
+          if (def) setRateCode(def.code);
+          setRateDialogOpen(false);
+          setRequireDefaultForExport(false);
+          if (continueExport) {
+            void downloadCsv();
+          }
+        }}
+      />
     </section>
   );
 }

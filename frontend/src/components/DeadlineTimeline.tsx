@@ -12,7 +12,7 @@
  */
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
-import type { DashboardDeadlineItem } from '../api/endpoints';
+import type { ChecklistAlertOut, DashboardDeadlineItem } from '../api/endpoints';
 import { addDays, formatDayLabel, shanghaiToday } from '../ui/time';
 
 export type DeadlineWindowKey = '30' | '60' | '90' | 'all';
@@ -80,12 +80,14 @@ function DeadlineCard({ item, today, showDate }: {
   </Link>;
 }
 
-export function DeadlineTimeline({ items, today = shanghaiToday(), caseTotal }: {
+export function DeadlineTimeline({ items, today = shanghaiToday(), caseTotal, checklistAlerts }: {
   items: DashboardDeadlineItem[];
   /** 统一“今天”锚点（Asia/Shanghai）；首页传服务端 as_of，避免客户端时区偏差。 */
   today?: string;
   /** 参与统计的未归档案件数，用于说明覆盖全部在办案件而非某一页。 */
   caseTotal?: number;
+  /** 7/3/0 天或已逾期的阶段兜底必交文件预警横幅。 */
+  checklistAlerts?: ChecklistAlertOut[];
 }) {
   const [windowKey, setWindowKey] = useState<DeadlineWindowKey>(DEFAULT_WINDOW);
   const [showCompleted, setShowCompleted] = useState(false);
@@ -132,6 +134,28 @@ export function DeadlineTimeline({ items, today = shanghaiToday(), caseTotal }: 
           {typeof caseTotal === 'number' ? ` · 覆盖 ${caseTotal} 个在办案件` : ''}
         </span>
       </summary>
+      {checklistAlerts && checklistAlerts.length > 0 ? (
+        <section className="timeline-alerts" aria-label="阶段兜底文件预警">
+          {checklistAlerts.map((alert) => {
+            const tierText = alert.tier === 'overdue'
+              ? `已逾期 ${Math.abs(alert.days_remaining)} 天`
+              : alert.tier === 'due_today'
+                ? '今日到期'
+                : `${alert.days_remaining} 天内到期`;
+            return (
+              <p key={alert.checklist_id} className={`checklist-alert tier-${alert.tier}`}>
+                <strong>{tierText}</strong>
+                {' · '}
+                <Link to={`/cases/${alert.case_id}?view=progress`}>{alert.case_title || alert.case_id}</Link>
+                {' · '}
+                <span>{alert.title}（{alert.due_date}）</span>
+                {' · '}
+                <span>待补必交 {alert.pending_required_count} 项：{alert.pending_titles.join('、')}</span>
+              </p>
+            );
+          })}
+        </section>
+      ) : null}
       <div className="timeline-controls">
         <div className="timeline-windows" role="group" aria-label="时间窗口">
           {WINDOW_OPTIONS.map((option) => (

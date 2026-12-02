@@ -15,6 +15,7 @@ import { casesApi, materialsApi, progressApi } from '../api/endpoints';
 import type { ProgressSnapshot as ApiSnapshot } from '../api/endpoints';
 import { AppBrand, ThemeSwitcher } from '../components/BrandMark';
 import { CaseNavBar } from '../components/CaseNavBar';
+import { StageChecklistPanel } from '../components/StageChecklistPanel';
 import { isModuleEnabled, useEnabledModules } from '../modules';
 import { ChangeReviewPanel } from './ChangeReviewPanel';
 import { CaseTimePanel } from './CaseTimePanel';
@@ -358,6 +359,12 @@ function CaseProgress({ caseId }: { caseId: string }) {
             )}
           </section>
           <aside className="progress-aside">
+            <StageChecklistPanel
+              caseId={caseId}
+              readOnly={archivedAt !== null}
+              activeStageTitle={snapshot.nodes.find((n) => n.kind === 'stage' && n.state === 'doing')?.title}
+              materials={materials}
+            />
             <ChangeReviewPanel snapshot={snapshot} rules={rules} readOnly={archivedAt !== null} onCommand={asyncExecute}
               focused={zone === 'review'} onFocusZone={() => setZone('review')}
               undoDepth={undoRef.current.depth('review')} onUndo={() => undoZone('review')} />

@@ -850,3 +850,55 @@ def test_active_link_unique_constraint(db):
              "mid": str(built["material_id"])})
         db.flush()
     db.rollback()
+
+
+def test_progress_node_syncs_deadline_to_case_deadlines(db):
+    """TP-3.1: sync_deadline=True mirrors node date into cases.deadlines while preserving existing entries."""
+    from datetime import date
+    from legal_workbench import cases as cases_service
+
+    case_id = create_case(db)
+    db.commit()
+    ov = cases_service.get_case(db, case_id)
+    cases_service.update_schedule(
+        db,
+        cases_service.CaseScheduleInput(
+            case_id=case_id,
+            expected_revision=ov.revision,
+            deadlines=[{"title": "既有期限", "due": "2026-12-10", "kind": "internal", "completed": False}],
+        ),
+    )
+
+    snap = progress.add_node(
+        db,
+        AddNodeInput(
+            case_id=case_id,
+            kind="stage",
+            title="一审开庭",
+            date_end=date(2026, 12, 22),
+            sync_deadline=True,
+        ),
+        actor="human",
+        entry="local-web",
+    )
+    node = _node(snap, "一审开庭")
+    refreshed = cases_service.get_case(db, case_id)
+    titles = {d.title: d.due for d in refreshed.deadlines}
+    assert titles["既有期限"] == date(2026, 12, 10)
+    assert titles["一审开庭"] == date(2026, 12, 22)
+
+    progress.update_node(
+        db,
+        UpdateNodeInput(
+            case_id=case_id,
+            node_id=node.id,
+            expected_revision=node.revision,
+            changes=NodeChanges(date_end=date(2026, 12, 25), state="completed", sync_deadline=True),
+        ),
+        actor="human",
+        entry="local-web",
+    )
+    updated_case = cases_service.get_case(db, case_id)
+    synced = [d for d in updated_case.deadlines if d.title == "一审开庭"][0]
+    assert synced.due == date(2026, 12, 25)
+    assert synced.completed is True

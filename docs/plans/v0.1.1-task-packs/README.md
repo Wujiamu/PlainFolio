@@ -92,11 +92,11 @@
 
 | 子批 | 包号 | 名称 | 推荐执行器 | 前置依赖 | 状态 |
 |---|---|---|---|---|---|
-| **3A (`0010`)** | `TP-3.0` | `0010_schedule_checklists_rates` 迁移＋ORM＋审计闭集 | Executor | Wave 2 完成 | 待派发 |
-| **3A** | `TP-3.1` | `case.schedule` 审计与期限并入进度节点双向联动 | Executor | `TP-3.0` | 待派发 |
-| **3A** | `TP-3.2A` | 阶段到期前 7/3/0 天核查清单内置模板与提醒筛选纯函数 | Hermes | `TP-3.0` | 待派发 |
-| **3A** | `TP-3.2B` | 阶段兜底文件核查清单 API、MCP 围栏与前端清单面板 | Executor | `TP-3.0`, `TP-3.2A` | 待派发 |
-| **3A** | `TP-3.3` | 工时费率类别管理、首次导出弹窗设置与格式化接入 | Executor | `TP-3.0`, `TP-2.11A` | 待派发 |
+| **3A (`0010`)** | `TP-3.0` | `0010_schedule_checklists_rates` 迁移＋ORM＋审计闭集 | Executor | Wave 2 完成 | 已合入（Executor） |
+| **3A** | `TP-3.1` | `case.schedule` 审计与期限并入进度节点双向联动 | Executor | `TP-3.0` | 已合入（Executor） |
+| **3A** | `TP-3.2A` | 阶段到期前 7/3/0 天核查清单内置模板与提醒筛选纯函数 | Hermes | `TP-3.0` | 已合入（Hermes） |
+| **3A** | `TP-3.2B` | 阶段兜底文件核查清单 API、MCP 围栏与前端清单面板 | Executor | `TP-3.0`, `TP-3.2A` | 已合入（Executor） |
+| **3A** | `TP-3.3` | 工时费率类别管理、首次导出弹窗设置与格式化接入 | Executor | `TP-3.0`, `TP-2.11A` | 已合入（Executor） |
 | **3B (`0011`)** | `TP-3.4` | `0011_facts_matrix_disputes_scenarios` 迁移＋ORM＋审计闭集 | Executor | `TP-3.0` | 待派发 |
 | **3B** | `TP-3.5` | `P2-H1` 多轨案件事实时间线（合同/资金/沟通/程序轨） | Executor | `TP-3.4` | 待派发 |
 | **3B** | `TP-3.6` | `P2-H3` 证据—待证事实二维覆盖矩阵 | Executor | `TP-3.4` | 待派发 |
