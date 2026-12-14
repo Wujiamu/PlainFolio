@@ -317,3 +317,72 @@ def test_assist_audit_coverage_and_table_import_http(client, api, store, tmp_pat
         "from_col": 0, "to_col": 1, "amount_col": 3, "relation_kind": "fund_flow",
     })
     assert cross_commit.status_code == 404 and cross_commit.json()["code"] == "case_mismatch"
+
+
+def test_audit_bundle_blank_layer_scope_http_and_cli(client, db, test_database, tmp_path):
+    """HTTP ``relation_kinds=`` 与 CLI ``--layer ''`` 都表示显式空图层，省略仍为 None。"""
+    case_id = new_case(client, "TEST-ONLY 空图层范围")
+    case_uuid = uuid.UUID(case_id)
+    with _committed() as session:
+        mat = factories.build_material(session, case_id=case_uuid, relative_source="虚构/合同.txt")
+        seg_id = build_segment(
+            session, case_id=case_uuid, material_id=mat["material_id"],
+            file_version_id=mat["file_version_id"], text="TEST-ONLY 合同正文", page=1,
+        )
+        ws = graph.create_graph(session, CreateGraphInput(case_id=case_uuid, title="范围图"),
+                                actor="human", entry="local-web")
+        graph_id = ws.graphs[0].id
+        ws = graph.add_entity(session, AddEntityInput(
+            case_id=case_uuid, kind="org", name="甲公司", graph_id=graph_id),
+            actor="human", entry="local-web")
+        a_id = next(e.id for e in ws.entities if e.name == "甲公司")
+        ws = graph.add_entity(session, AddEntityInput(
+            case_id=case_uuid, kind="org", name="乙公司", graph_id=graph_id),
+            actor="human", entry="local-web")
+        b_id = next(e.id for e in ws.entities if e.name == "乙公司")
+        ws = graph.add_relation(session, AddGraphRelationInput(
+            case_id=case_uuid, from_entity_id=a_id, to_entity_id=b_id, kind="contract",
+            credibility="suspected", label="TEST-ONLY 合同", graph_id=graph_id),
+            actor="human", entry="local-web")
+        rel_id = next(r.id for r in ws.relations if r.kind == "contract")
+        graph.add_source(session, AddSourceInput(
+            case_id=case_uuid, relation_id=rel_id, ref=SourceRefInput(segment_id=seg_id),
+            proves="TEST-ONLY"), actor="human", entry="local-web")
+
+    url = f"/api/v1/cases/{case_id}/charts/audit-bundle"
+    base = {"chart_type": "graph", "target_id": str(graph_id), "profile": "client"}
+
+    def relation_targets(response) -> set[str]:
+        assert response.status_code == 200, response.text
+        return {item["target_id"] for item in response.json()["assertions"]
+                if item["object_type"] == "relation"}
+
+    # 省略：不按图层过滤，合同边照旧出现。
+    assert str(rel_id) in relation_targets(client.get(url, params=base))
+    # 真实层名：原逻辑保留该层。
+    assert str(rel_id) in relation_targets(
+        client.get(url, params={**base, "relation_kinds": "contract"}))
+    # 单一空字符：显式空图层，隐藏全部关系。
+    assert relation_targets(client.get(url, params={**base, "relation_kinds": ""})) == set()
+    # 空值与真实层名混用：不得静默放行。
+    mixed = client.get(url, params=[
+        ("chart_type", "graph"), ("target_id", str(graph_id)),
+        ("profile", "client"), ("relation_kinds", ""), ("relation_kinds", "contract"),
+    ])
+    assert mixed.status_code == 422 and mixed.json()["code"] == "invalid_input"
+
+    # CLI：--layer '' 透传为显式空图层；真实层名与省略保持原逻辑。
+    def cli_relation_targets(*extra: str) -> set[str]:
+        proc = _cli(
+            test_database, tmp_path / "data",
+            "export-chart-audit-bundle", "--case-id", case_id,
+            "--chart-type", "graph", "--target-id", str(graph_id),
+            "--profile", "client", *extra,
+        )
+        assert proc.returncode == 0, proc.stderr
+        return {item["target_id"] for item in json.loads(proc.stdout)["assertions"]
+                if item["object_type"] == "relation"}
+
+    assert str(rel_id) in cli_relation_targets()
+    assert str(rel_id) in cli_relation_targets("--layer", "contract")
+    assert cli_relation_targets("--layer", "") == set()

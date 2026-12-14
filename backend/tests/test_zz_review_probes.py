@@ -149,7 +149,8 @@ def test_probe_revert_human_none_change(db):
 
 def test_probe_fragment_revert_whole_refusal(db):
     cid = cases.create_case(db, title="TEST-ONLY probe-frag").case_id
-    snap = progress.insert_fragment(db, InsertFragmentInput(case_id=cid, fragment_key="second-instance"),
+    snap = progress.insert_fragment(db, InsertFragmentInput(case_id=cid, fragment_key="second-instance",
+                                                           request_key="test-probe-fragment"),
                                     actor="agent", entry="mcp")
     ch = snap.pending_changes[0]
     child = _node(snap, "上诉")

@@ -10,6 +10,7 @@ import type {
   GraphCommandRunner,
   GraphRules,
   GraphSnapshot,
+  RelationAttrs,
 } from './types';
 
 function EntityRowEditor({
@@ -119,8 +120,7 @@ function RelationRowEditor({
     label: string | null;
     kind: string;
     credibility: Credibility;
-    amount_cents: number | null;
-    currency: string | null;
+    attrs: RelationAttrs;
     note: string | null;
   }) => Promise<void>;
 }) {
@@ -130,8 +130,11 @@ function RelationRowEditor({
   const [amountYuan, setAmountYuan] = useState(
     relation.attrs.amount_cents != null ? String(relation.attrs.amount_cents / 100) : '',
   );
-  const [currency, setCurrency] = useState(relation.attrs.currency ?? 'CNY');
+  const [currency, setCurrency] = useState(relation.attrs.currency ?? '');
   const [note, setNote] = useState(relation.note ?? '');
+  // 只有用户真正改动金额/币种时才写回，避免仅改文字时覆盖原有 attrs。
+  const [amountDirty, setAmountDirty] = useState(false);
+  const [currencyDirty, setCurrencyDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const composing = useRef(false);
 
@@ -147,12 +150,14 @@ function RelationRowEditor({
     if (readOnly || busy || Number.isNaN(parsedCents)) return;
     setBusy(true);
     try {
+      const attrs: RelationAttrs = { ...relation.attrs };
+      if (amountDirty) attrs.amount_cents = parsedCents;
+      if (currencyDirty) attrs.currency = currency.trim() || null;
       await onSave({
         label: label.trim() || null,
         kind,
         credibility,
-        amount_cents: parsedCents,
-        currency: parsedCents !== null ? (currency.trim() || 'CNY') : null,
+        attrs,
         note: note.trim() || null,
       });
     } finally {
@@ -213,7 +218,10 @@ function RelationRowEditor({
           placeholder="元"
           style={{ width: 92 }}
           disabled={readOnly || busy}
-          onChange={(e) => setAmountYuan(e.target.value)}
+          onChange={(e) => {
+            setAmountYuan(e.target.value);
+            setAmountDirty(true);
+          }}
         />
       </td>
       <td>
@@ -223,7 +231,10 @@ function RelationRowEditor({
           value={currency}
           style={{ width: 56 }}
           disabled={readOnly || busy}
-          onChange={(e) => setCurrency(e.target.value)}
+          onChange={(e) => {
+            setCurrency(e.target.value);
+            setCurrencyDirty(true);
+          }}
         />
       </td>
       <td>
@@ -365,11 +376,7 @@ export function GraphFactTableView({
                         label: patch.label,
                         credibility: patch.credibility,
                         note: patch.note,
-                        attrs: {
-                          ...relation.attrs,
-                          amount_cents: patch.amount_cents,
-                          currency: patch.currency,
-                        },
+                        attrs: patch.attrs,
                       },
                     });
                     if (res.ok) setStatusMsg('已保存关系修改');

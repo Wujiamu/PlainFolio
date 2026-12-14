@@ -152,7 +152,7 @@ describe('导入批次的可跟踪性', () => {
 
     render(<UploadPanel caseId="case-1" onUploaded={vi.fn()} />);
 
-    await waitFor(() => expect(job).toHaveBeenCalledWith('case-1', JOB));
+    await waitFor(() => expect(job).toHaveBeenCalledWith('case-1', JOB, expect.any(AbortSignal)));
     await screen.findByText(/任务 进行中/);
     expect(screen.getByText(/甲材料\.txt/)).toBeTruthy();
   });

@@ -172,4 +172,82 @@ describe('CaseTimePanel · 工时持久化', () => {
     await waitFor(() => expect(timeApi.exportCsv).toHaveBeenCalledWith('case-1'));
     vi.unstubAllGlobals();
   });
+
+  it('已有非默认 3500 USD 费率只改名时保持币种、金额、默认与排序', async () => {
+    vi.mocked(timeApi.day).mockResolvedValue(dayOf([]) as never);
+    const cny = {
+      id: 'r-cny', code: 'partner', label: '主办律师', currency: 'CNY',
+      hourly_rate_cents: 200000, position: 0, is_default: true,
+      created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z',
+    };
+    const usd = {
+      id: 'r-usd', code: 'senior-usd', label: '资深顾问', currency: 'USD',
+      hourly_rate_cents: 350000, position: 3, is_default: false,
+      created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z',
+    };
+    vi.mocked(timeApi.rates).mockResolvedValue({
+      items: [cny, usd],
+      has_default: true,
+      default_code: 'partner',
+    } as never);
+    vi.mocked(timeApi.saveRate).mockResolvedValue({
+      items: [cny, { ...usd, label: '资深顾问（改名）' }],
+      has_default: true,
+      default_code: 'partner',
+    } as never);
+
+    setup();
+    await waitFor(() => expect(timeApi.day).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: '费率设置' }));
+    const dialog = await screen.findByRole('dialog', { name: '费率类别设置' });
+    fireEvent.click(await within(dialog).findByRole(
+      'button', { name: '编辑 资深顾问（senior-usd）' }));
+
+    expect((within(dialog).getByLabelText('类别编码') as HTMLInputElement).value)
+      .toBe('senior-usd');
+    expect((within(dialog).getByLabelText('类别名称') as HTMLInputElement).value)
+      .toBe('资深顾问');
+    expect((within(dialog).getByLabelText('币种') as HTMLInputElement).value).toBe('USD');
+    expect((within(dialog).getByLabelText('小时费率（元/小时）') as HTMLInputElement).value)
+      .toBe('3500.00');
+    expect((within(dialog).getByLabelText('设为默认费率') as HTMLInputElement).checked)
+      .toBe(false);
+
+    fireEvent.change(within(dialog).getByLabelText('类别名称'),
+      { target: { value: '资深顾问（改名）' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存费率' }));
+
+    await waitFor(() => expect(timeApi.saveRate).toHaveBeenCalledWith({
+      code: 'senior-usd',
+      label: '资深顾问（改名）',
+      currency: 'USD',
+      hourly_rate_cents: 350000,
+      position: 3,
+      is_default: false,
+    }));
+  });
+
+  it('新建时输入已存在编码不会从默认表单静默覆盖', async () => {
+    vi.mocked(timeApi.day).mockResolvedValue(dayOf([]) as never);
+    vi.mocked(timeApi.rates).mockResolvedValue({
+      items: [{
+        id: 'r-cny', code: 'partner', label: '主办律师', currency: 'CNY',
+        hourly_rate_cents: 200000, position: 0, is_default: true,
+        created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z',
+      }],
+      has_default: true,
+      default_code: 'partner',
+    } as never);
+
+    setup();
+    await waitFor(() => expect(timeApi.day).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: '费率设置' }));
+    const dialog = await screen.findByRole('dialog', { name: '费率类别设置' });
+    await within(dialog).findByRole('button', { name: '编辑 主办律师（partner）' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存费率' }));
+
+    const alert = await within(dialog).findByRole('alert');
+    expect(alert.textContent).toContain('已存在');
+    expect(timeApi.saveRate).not.toHaveBeenCalled();
+  });
 });

@@ -1,11 +1,14 @@
 # 测试报告
 
-源码最新基线为 `v0.1.1` + `0012_bbox_review_workbench`（本机正式库仍保持 `v0.1.0` + `0009_case_metadata`，本轮全部测试、升降级演练与浏览器实机均在独立临时库完成；本地原件验收记录归档于本机 `docs/reports/`，不随开源仓库分发）。
+适用基线为 `v0.1.1` + `0015_annotation_frame`，本机正式库已于 2026-12-05 应用。回归测试与恢复演练在独立临时库完成。正式服务验证范围见下表，本地验收原件保存于 `docs/reports/`。
 
 ## 汇总
 
 | 项目 | 结果 |
 |---|---|
+| 2026-12-05 两轮复审正式应用 | 独立回归 1,344 项通过，前端 539 项通过，TypeScript 与生产构建通过。隔离恢复 24 份受管文件，旧版网页及案件读取通过。正式库由 `0012_bbox_review_workbench` 升至 `0015_annotation_frame`。正常后台进程重建索引，10 份新版索引经实际检索，127 条历史出处经正式 API 逐条读取。CLI 与本机 MCP stdio 握手通过。见本地 `docs/reports/20261205-P6双轮复审正式应用与验收.md`。 |
+| 2026-12-05 0.1.0 遗留代码复审 | 后端全量 1,282 项通过，Windows NTFS 专用用例跳过 1 项。末轮后端专项 127 项、前端 76 个文件共 539 项、两个独立包 62 项通过。TypeScript 检查、隔离生产构建及双角色备份恢复演练通过。 [复审变更单](archive/changes/20261204-v0.1.0-遗留代码独立复审.md) |
+| 2026-12-04 `v0.1.1` 独立复审 | 后端与两个独立包全量回归 1,282 项通过，1 项 Windows NTFS 专用用例跳过。图表收尾后后端专项 129 项通过，末轮预览修复后后端专项 30 项通过。最终前端 75 个文件、523 项通过，TypeScript 检查与隔离生产构建通过。隔离库从 `0009_case_metadata` 升至 `0015_annotation_frame`，经 `alembic check` 后降至 `0012_bbox_review_workbench` 再升级。旧案件与旧锚点保留。空库备份恢复演练通过。 后台 Chromium 首次打开及重开第二帧均通过，图像、红框和加载状态一致。 [复审变更单](archive/changes/20261203-v0.1.1-独立复审与缺陷修复.md) |
 | 2026-12-03 `v0.1.1` 全量演进隔离验收与独立审查 | 后端＋两独立零库包全量（真实 PG 18）**1,176 passed, 1 skipped**（唯一 skip 为真 Windows NTFS Junction 用例 `test_real_windows_ntfs_junction_rejected`）＋前端 **70 文件 445 passed**（`tsc --noEmit && vite build` 通过）；模块开关/MCP 72 工具反射审计与 CLI **107 passed**；`scripts/rehearse_backup_restore.py`（`0012_bbox_review_workbench`）与独立库 `0009→0012→alembic check→0009→0012` 升降级演练通过；高风险代码独立审查检出并修复 M1–M3/L3 后签收闭环；隔离库 Chromium 实机六页验收 0 控制台/HTTP 报错（本地留证 `docs/reports/20261203-v0.1.1-全量验收与独立审查报告.md`），见 [归档变更单](archive/changes/20261202-v0.1.1-全量演进与任务包.md) |
 | 2026-12-02 `v0.1.0` 剩余实机验收与封板 | macOS 隔离实测 Agent 硬围栏（`agent-status`/`grant`/`revoke`/`allow-all --confirm`/`lock` + 57 工具真实 stdio 握手）、实例指针 `register-instance` + `run-mcp.py --print-plan`、Codex 隔离市场启用与本地 Hermes 连通性通过；定向回归 `163 passed`（本地留证 `docs/reports/20261202-v0.1.0剩余验收与封板留证.md`）；Windows 宿主机及 `.exe` 安装实机验收已由承办人于 2026-12-02 确认打勾（见 [WINDOWS_CHECKLIST.md](WINDOWS_CHECKLIST.md)） |
 | 2026-11-27 模块化拆分与三项实机烟测 | 后端＋两独立包全量 **877 passed, 1 skipped**（`test_dossier_standalone.py` 20 项、`test_parse_standalone.py` 32 项；唯一 skip 为真 Windows NTFS Junction 用例），`modules.py` 延迟导入修复后受影响 10 个测试集复测 **238 passed**（含 `test_modular_phase1.py` 29 项）＋前端 **59 文件 421 passed**（新增 `modules.test.tsx` 7 项，`tsc --noEmit && vite build` 通过）；`plainfolio-dossier` 与 `plainfolio-parse` 零数据库隔离安装验收通过；PyInstaller `6.22.3` 真实冻结构建与冻结态 CLI/MCP 烟测、三插件 `run-mcp.py` 真实 stdio + Codex 隔离市场安装 4 插件、隔离库 Chromium 浏览器模块开关实测全部通过（本地留证 `docs/reports/20261127-模块化拆分与按需分发实机烟测.md`），见 [变更单](archive/changes/20261127-模块化拆分与按需分发架构.md) |

@@ -51,6 +51,7 @@ docs/reports/
 
 # 宣传与自媒体素材（小红书 / 公众号文案、配图、视频，只留本机，不入公开仓库）
 xhs-visuals/
+xhs-article-*/
 wechat-article/
 /*.docx
 ~$*.docx

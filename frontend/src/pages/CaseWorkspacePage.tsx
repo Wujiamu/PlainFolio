@@ -68,6 +68,10 @@ function CaseWorkspace({ caseId }: { caseId: string }) {
   const [offset, setOffset] = useState(0);
   const [category, setCategory] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<string | null>(null);
+  const filterKey = JSON.stringify([caseId, category, statusFilter]);
+  const listKey = `${filterKey}:${offset}`;
+  const [loadedListKey, setLoadedListKey] = useState<string | null>(null);
+  const [loadedFilterKey, setLoadedFilterKey] = useState<string | null>(null);
   const [matrix, setMatrix] = useState<CorpusCoverageMatrixOut | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [index, setIndex] = useState<Coverage | null>(null);
@@ -81,7 +85,9 @@ function CaseWorkspace({ caseId }: { caseId: string }) {
   useEffect(() => { if (tab === 'search') setVisitedSearch(true); }, [tab]);
   useEffect(() => {
     const view = searchParams.get('view');
-    if (!searchParams.get('ref') && isWorkspaceTab(view)) {
+    if (searchParams.get('ref')) {
+      setTab('search');
+    } else if (isWorkspaceTab(view)) {
       setTab((current) => (current === view ? current : view));
     }
   }, [searchParams]);
@@ -155,22 +161,32 @@ function CaseWorkspace({ caseId }: { caseId: string }) {
     )
       .then((page) => {
         if (signal.aborted) return;
-        setMaterials(page.items);
         setTotal(page.total);
+        setLoadedFilterKey(filterKey);
         // Case-wide values, so the sidebar does not shrink to the current page.
         setCaseTotal(page.case_total);
         setCategories(page.categories);
+        if (!statusFilter && offset > 0 && offset >= page.total) {
+          setOffset(Math.max(0, Math.ceil(page.total / PAGE_SIZE) - 1) * PAGE_SIZE);
+          return;
+        }
+        setMaterials(page.items);
+        setLoadedListKey(listKey);
       })
       .catch((cause: unknown) => {
-        if (!signal.aborted) setError(describeError(cause));
+        if (!signal.aborted) {
+          setMaterials(null);
+          setError(describeError(cause));
+        }
       });
     searchApi.indexStatus(caseId, signal)
       .then((status) => { if (!signal.aborted) setIndex(status); })
       .catch(() => { if (!signal.aborted) setIndex(null); });
     return () => controller.abort();
-  }, [caseId, category, statusFilter, offset, refreshCount]);
+  }, [caseId, category, statusFilter, offset, filterKey, listKey, refreshCount]);
 
   const displayedMaterials = (() => {
+    if (loadedListKey !== listKey) return null;
     if (!materials || !statusFilter || !matrix) return materials;
     const ids = category !== null
       ? matrix.cells.find((cell) => cell.category === category && cell.status === statusFilter)?.material_ids ?? []
@@ -236,12 +252,10 @@ function CaseWorkspace({ caseId }: { caseId: string }) {
 
       {error && tab === 'material' ? <div style={{ padding: spacing.md }}><ErrorState message={error} onRetry={refresh} /></div> : null}
 
-      {showUpload && !archived ? (
-        <div style={{ padding: spacing.md, background: palette.surface,
+      <div hidden={!showUpload || archived} style={{ padding: spacing.md, background: palette.surface,
                       borderBottom: `1px solid ${palette.border}` }}>
-          <UploadPanel caseId={caseId} onUploaded={refresh} />
-        </div>
-      ) : null}
+        <UploadPanel caseId={caseId} onUploaded={refresh} visible={showUpload && !archived} />
+      </div>
 
       <div className="workspace">
         <aside className="pane-sidebar" hidden={tab !== 'material'}>
@@ -281,7 +295,7 @@ function CaseWorkspace({ caseId }: { caseId: string }) {
               </Button>
             </div>
           ) : null}
-          {displayedMaterials === null ? <LoadingState /> : displayedMaterials.length === 0 ? (
+          {displayedMaterials === null ? (error ? null : <LoadingState />) : displayedMaterials.length === 0 ? (
             <EmptyState
               title={statusFilter ? '该状态下没有匹配材料' : '该分类下没有材料'}
               detail={statusFilter ? '可点上方“清除格子筛选”查看全部材料。' : '点右上角“导入材料”上传文件。'}
@@ -337,7 +351,7 @@ function CaseWorkspace({ caseId }: { caseId: string }) {
                 <Button variant="quiet" disabled={pageIndex === 0}
                         onClick={() => setOffset((value) => Math.max(0, value - PAGE_SIZE))}>上一页</Button>
                 <span>第 {pageIndex + 1} / {pageCount} 页</span>
-                <Button variant="quiet" disabled={offset + PAGE_SIZE >= total}
+                <Button variant="quiet" disabled={loadedFilterKey !== filterKey || offset + PAGE_SIZE >= total}
                         onClick={() => setOffset((value) => value + PAGE_SIZE)}>下一页</Button>
               </span>
             </div>
@@ -377,7 +391,8 @@ function CaseWorkspace({ caseId }: { caseId: string }) {
               onSelectCell={selectMatrixCell}
               onMatrixLoaded={setMatrix}
             />
-            {current ? <MaterialDetail caseId={caseId} material={current} archived={archived} onChanged={refresh} />
+            {current ? <MaterialDetail caseId={caseId} material={current}
+                                       archived={archived} onChanged={refresh} />
               : <EmptyState title="选择一份材料" detail="左侧列表中选择材料查看详情。" />}
           </> : null}
         </section>

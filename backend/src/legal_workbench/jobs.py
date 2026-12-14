@@ -6,7 +6,7 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import models
+from . import cases, models
 from .db import begin_write
 from .errors import ErrorCode, WorkbenchError
 from .schemas import GetJobStatusOutput, JobItemError, JobStatus
@@ -47,21 +47,37 @@ def get_job_status(session: Session, *, case_id: uuid.UUID, job_id: uuid.UUID) -
 
 
 def retry_job(session: Session, *, case_id: uuid.UUID, job_id: uuid.UUID) -> models.Job:
-    from . import imports
+    from . import imports, parsing
 
     job = job_or_error(session, case_id, job_id)
-    begin_write(session)
+    cases.lock_case_writable(session, case_id)
+    job = session.get(models.Job, job.id, with_for_update=True, populate_existing=True)
     if job.status == "running":
         raise WorkbenchError(ErrorCode.CONFLICT, "任务正在运行，不能重试",
                              {"job_id": str(job_id)})
     if job.kind == "import":
-        job = imports.reset_job_for_retry(session, job.id)
-    else:
-        job.status = "queued"
-        job.attempt += 1
-        job.error = None
+        return imports.reset_job_for_retry(session, job.id)
+    if job.status == "queued":
         session.commit()
-    return job
+        return job
+    run = session.get(models.ParseRun, job.target_id)
+    if run is None:
+        raise WorkbenchError(ErrorCode.NOT_FOUND, "解析版本不存在", {"job_id": str(job_id)})
+    existing = session.execute(
+        select(models.Job).join(models.ParseRun, models.Job.target_id == models.ParseRun.id)
+        .where(models.Job.case_id == case_id, models.Job.kind == "parse",
+               models.ParseRun.file_version_id == run.file_version_id,
+               models.ParseRun.config["retry_of_job_id"].astext == str(job_id))
+        .order_by(models.ParseRun.sequence).limit(1)
+    ).scalar_one_or_none()
+    if existing is not None:
+        session.commit()
+        return existing
+    _, new_job_id = parsing.create_parse_run(
+        session, case_id=case_id, file_version_id=run.file_version_id,
+        force_ocr_pages=run.config.get("force_ocr_pages"), retry_of_job_id=job_id,
+    )
+    return session.get(models.Job, new_job_id)
 
 
 def update_progress(session: Session, job_id: uuid.UUID, *, completed: int | None = None,

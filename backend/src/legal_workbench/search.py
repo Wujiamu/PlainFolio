@@ -5,12 +5,13 @@ Amount and date hits come from ExactValue rows, never from plain text matching.
 from __future__ import annotations
 
 import re
+import unicodedata
 import uuid
 from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from plainfolio_parse import exact_values as exact_values_core
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import Integer, and_, case, cast, func, or_, select
 from sqlalchemy.orm import Session
 
 from . import models
@@ -70,16 +71,28 @@ def _coverage(session: Session, case_id: uuid.UUID, scope: SearchScope) -> Cover
     for run in runs:
         covered.add(run.file_version_id)
         _add_coverage(totals, run_coverage(session, run))
-    # A material whose parse never published a run is still awaiting indexing; it
-    # must be visible in coverage rather than silently absent from the totals.
-    # Resolved in one query per table: per-material lookups dominated latency.
-    materials = session.execute(
-        select(models.Material.original_file_version_id)
-        .where(models.Material.case_id == case_id)
-    ).scalars().all()
-    missing_versions = [vid for vid in materials if vid is not None and vid not in covered]
-    pending_versions = [vid for vid in materials if vid is None]
-    totals["pending"] += len(pending_versions)
+    # Coverage must describe the versions the selected scope actually searches.
+    # ``originals`` covers one original version per material; a material that
+    # never published an original is still awaiting indexing, but that fact
+    # belongs only to the originals scope and must not leak into working-copy
+    # coverage.  ``working`` covers the working file versions themselves.
+    if scope == SearchScope.ORIGINALS:
+        material_versions = session.execute(
+            select(models.Material.original_file_version_id)
+            .where(models.Material.case_id == case_id)
+        ).scalars().all()
+        totals["pending"] += sum(1 for version_id in material_versions
+                                 if version_id is None)
+        missing_versions = [version_id for version_id in material_versions
+                            if version_id is not None and version_id not in covered]
+    else:
+        working_versions = session.execute(
+            select(models.FileVersion.id)
+            .where(models.FileVersion.case_id == case_id,
+                   models.FileVersion.kind == "working")
+        ).scalars().all()
+        missing_versions = [version_id for version_id in working_versions
+                            if version_id not in covered]
     if missing_versions:
         latest_runs = session.execute(
             select(models.ParseRun)
@@ -192,9 +205,17 @@ def _literal_hits(session: Session, *, case_id: uuid.UUID, query: str, scope: Se
         norm_text = segment.normalized_text
         position = norm_text.find(normalized_query)
         if position < 0:
-            position = min((norm_text.find(term) for term in terms
-                            if norm_text.find(term) >= 0), default=0)
-            length = len(terms[0]) if terms else 1
+            # AND semantics: highlight the term whose occurrence is actually
+            # earliest, using that term's own length.  Using terms[0]'s length
+            # underlined the wrong number of characters whenever a later query
+            # term occurred first in the segment.
+            matches = [(norm_text.find(term), term) for term in terms]
+            matches = [(found, term) for found, term in matches if found >= 0]
+            if matches:
+                position, term = min(matches, key=lambda item: item[0])
+                length = len(term)
+            else:
+                position, length = 0, 1
         else:
             length = len(normalized_query)
         hits.append(_segment_hit(session, segment, position, position + max(length, 1), scope,
@@ -202,11 +223,33 @@ def _literal_hits(session: Session, *, case_id: uuid.UUID, query: str, scope: Se
     return hits, total
 
 
+# Characters that continue an identifier rather than terminate it.  A slash
+# joins a compound identifier such as ``TEST-001/2``, so a query for
+# ``TEST-001`` must not match that prefix.  ``号`` is a trailing marker
+# (``TEST-001号``), not part of the identifier body.
+_IDENTIFIER_JOINERS = "_-"
+
+
+def _identifier_boundary_char(ch: str, edge: str, mixed: bool) -> bool:
+    if ch == "" or ch == "号":
+        return True
+    if ch in _IDENTIFIER_JOINERS:
+        return False
+    if mixed and edge.isascii() and unicodedata.name(ch, "").startswith("CJK"):
+        return True
+    return not ch.isalnum()
+
+
 def _boundary_ok(text: str, start: int, end: int) -> bool:
     before = text[start - 1] if start > 0 else ""
     after = text[end] if end < len(text) else ""
-    allowed = lambda ch: ch == "" or not (ch.isalnum() or ch in "_-")
-    return allowed(before) and allowed(after)
+    if before == "/":
+        before = text[start - 2] if start > 1 else ""
+    if after == "/":
+        after = text[end + 1] if end + 1 < len(text) else ""
+    mixed = not text[start:end].isdecimal()
+    return (_identifier_boundary_char(before, text[start], mixed)
+            and _identifier_boundary_char(after, text[end - 1], mixed))
 
 
 def _identifier_hits(session: Session, *, case_id: uuid.UUID, query: str, scope: SearchScope,
@@ -244,30 +287,36 @@ def _identifier_hits(session: Session, *, case_id: uuid.UUID, query: str, scope:
     return hits[offset:offset + limit], total
 
 
-def parse_amount_query(query: str) -> Decimal:
-    cleaned = _normalize_query(query).replace(",", "").replace(" ", "")
-    cleaned = cleaned.replace("人民币", "").replace("CNY", "").replace("RMB", "")
-    cleaned = cleaned.replace("USD", "").replace("美元", "")
-    multiplier = Decimal(1)
-    for unit, factor in (("万元", Decimal(10000)), ("万", Decimal(10000)), ("元", Decimal(1))):
-        if cleaned.endswith(unit):
-            cleaned = cleaned[: -len(unit)]
-            multiplier = factor
-            break
+def parse_amount_query(query: str, currency: str | None = None) -> Decimal:
     try:
-        value = Decimal(cleaned) * multiplier
-    except InvalidOperation as exc:
+        value, declared = exact_values_core.parse_amount_text(query)
+    except (ValueError, InvalidOperation) as exc:
         raise WorkbenchError(ErrorCode.INVALID_INPUT, "金额检索词无法解析", {"query": query}) from exc
-    if value < 0:
-        raise WorkbenchError(ErrorCode.INVALID_INPUT, "金额不能为负数")
+    if currency and declared and declared != currency:
+        raise WorkbenchError(ErrorCode.INVALID_INPUT, "检索词币种与筛选币种不一致",
+                             {"declared": declared, "currency": currency})
     return value
+
+
+def _exact_value_order():
+    """Total order for exact-value hits.
+
+    Ordering by segment id alone leaves rows from the same segment tied;
+    PostgreSQL is then free to return them in any order, so ``LIMIT``/``OFFSET``
+    pages can skip or repeat hits.  The original-text offset plus the
+    exact-value id make the order deterministic, and concatenating pages then
+    reproduces one complete result.
+    """
+    return (models.Segment.id,
+            cast(models.ExactValue.span["start"].astext, Integer),
+            models.ExactValue.id)
 
 
 def _amount_hits(session: Session, *, case_id: uuid.UUID, query: str, currency: str,
                  scope: SearchScope, offset: int, limit: int) -> tuple[list[SearchHit], int]:
     if scope == SearchScope.ANALYSIS:
         return [], 0
-    value = parse_amount_query(query)
+    value = parse_amount_query(query, currency)
     runs = _active_runs(session, case_id, scope)
     if not runs:
         return [], 0
@@ -279,7 +328,7 @@ def _amount_hits(session: Session, *, case_id: uuid.UUID, query: str, currency: 
                models.ExactValue.currency == currency,
                models.ExactValue.amount_value == value,
                models.Segment.parse_run_id.in_([run.id for run in runs]))
-        .order_by(models.Segment.id)
+        .order_by(*_exact_value_order())
     )
     total = session.execute(select(func.count()).select_from(query_stmt.subquery())).scalar_one()
     rows = session.execute(query_stmt.offset(offset).limit(limit)).all()
@@ -333,7 +382,7 @@ def _date_hits(session: Session, *, case_id: uuid.UUID, query: str, scope: Searc
                models.ExactValue.kind == "date",
                models.ExactValue.canonical_value["date"].astext == iso,
                models.Segment.parse_run_id.in_([run.id for run in runs]))
-        .order_by(models.Segment.id)
+        .order_by(*_exact_value_order())
     )
     total = session.execute(select(func.count()).select_from(query_stmt.subquery())).scalar_one()
     rows = session.execute(query_stmt.offset(offset).limit(limit)).all()
@@ -360,6 +409,10 @@ def _date_hits(session: Session, *, case_id: uuid.UUID, query: str, scope: Searc
 
 def _analysis_hits(session: Session, *, case_id: uuid.UUID, query: str, mode: SearchMode,
                    offset: int, limit: int) -> tuple[list[SearchHit], int]:
+    if not query:
+        # An empty query matches at every position; reject it instead of
+        # emitting one zero-length hit per character.
+        raise WorkbenchError(ErrorCode.INVALID_INPUT, "检索词不能为空")
     versions = session.execute(
         select(models.AnalysisVersion, models.Analysis)
         .join(models.Analysis, models.Analysis.current_version_id == models.AnalysisVersion.id)
@@ -398,6 +451,11 @@ def search_case(session: Session, *, case_id: uuid.UUID, query: str, mode: Searc
                 offset: int = 0, limit: int = 20) -> SearchCaseOutput:
     if session.get(models.Case, case_id) is None:
         raise WorkbenchError(ErrorCode.NOT_FOUND, "案件不存在", {"case_id": str(case_id)})
+    if scope == SearchScope.ANALYSIS and not _normalize_query(query):
+        # Analysis has no text index to fall back on: an empty query would match
+        # at every position of every version.  Reject it for every mode before
+        # the per-mode handlers can return an empty page instead.
+        raise WorkbenchError(ErrorCode.INVALID_INPUT, "检索词不能为空")
     if mode == SearchMode.AMOUNT and not currency:
         raise WorkbenchError(ErrorCode.INVALID_INPUT, "金额检索必须提供币种")
     if mode == SearchMode.LITERAL:
@@ -435,11 +493,15 @@ def read_source(session: Session, *, case_id: uuid.UUID, source_ref: uuid.UUID,
     version = session.get(models.FileVersion, run.file_version_id)
     unit = session.get(models.ParseUnit, segment.parse_unit_id)
     unit_rows = session.execute(
-        select(models.ParseUnit.id, models.ParseUnit.unit_key)
+        select(models.ParseUnit.id, models.ParseUnit.unit_key, models.Segment.locator)
+        .outerjoin(models.Segment, models.Segment.parse_unit_id == models.ParseUnit.id)
         .where(models.ParseUnit.parse_run_id == run.id)
     ).all()
-    unit_rows.sort(key=lambda row: [int(part) if part.isdigit() else part
-                                    for part in re.split(r"(\d+)", row[1])])
+    old_docx = {key.split(":")[1] for _, key, locator in unit_rows
+                if key.startswith(("docx:p:", "docx:t:")) and "document_order" not in (locator or {})}
+    if old_docx == {"p", "t"}:
+        unit_rows = []
+    unit_rows.sort(key=lambda row: document_unit_order(row[1], row[2]))
     unit_ids = [row[0] for row in unit_rows]
     position = unit_ids.index(segment.parse_unit_id) if segment.parse_unit_id in unit_ids else 0
     before = ""
@@ -497,7 +559,7 @@ def extracted_text(session: Session, *, case_id: uuid.UUID,
         .join(models.ParseUnit, models.Segment.parse_unit_id == models.ParseUnit.id)
         .where(models.Segment.parse_run_id == run.id)
     ).all()
-    rows.sort(key=lambda row: _unit_sort_key(row[1].unit_key))
+    rows.sort(key=lambda row: document_unit_order(row[1].unit_key, row[0].locator))
     segments = [
         ExtractedSegment(source_ref=segment.id, locator=segment.locator, text=segment.text,
                          method=unit.method or "native",
@@ -512,6 +574,13 @@ def _unit_sort_key(unit_key: str) -> list:
     return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", unit_key)]
 
 
+def document_unit_order(unit_key: str, locator: dict | None) -> tuple:
+    position = (locator or {}).get("document_order")
+    if isinstance(position, int):
+        return 0, position
+    return 1, _unit_sort_key(unit_key)
+
+
 def _coverage_for_version(session: Session, version: models.FileVersion) -> Coverage:
     return coverage_for_version(session, version)
 
@@ -524,7 +593,7 @@ def _coverage_for_version(session: Session, version: models.FileVersion) -> Cove
 
 def extract_exact_values(session: Session, segment: models.Segment) -> None:
     """Extract dates, currency amounts and identifiers with original-text spans."""
-    hits = exact_values_core.extract_exact_values(segment.text)
+    hits = exact_values_core.extract_exact_values(segment.text, segment.locator)
     values = [
         models.ExactValue(
             id=uuid.uuid4(), case_id=segment.case_id, segment_id=segment.id, kind=hit.kind,
@@ -542,5 +611,3 @@ def extract_exact_values(session: Session, segment: models.Segment) -> None:
 
 # 保留原有私有名字：既有测试直接引用 ``search._parse_tabular_currency``。
 _parse_tabular_currency = exact_values_core.parse_tabular_currency
-_extract_tabular_cell_amounts = exact_values_core.extract_tabular_cell_amounts
-_overlaps = exact_values_core._overlaps

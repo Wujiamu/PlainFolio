@@ -9,7 +9,7 @@ from .base import ParseResult
 
 TEXT_EXTENSIONS = frozenset({".txt", ".md", ".text"})
 IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"})
-DOCUMENT_EXTENSIONS = frozenset({".docx", ".xlsx", ".pdf"})
+DOCUMENT_EXTENSIONS = frozenset({".docx", ".xlsx", ".pdf", ".csv"})
 SUPPORTED_EXTENSIONS = TEXT_EXTENSIONS | IMAGE_EXTENSIONS | DOCUMENT_EXTENSIONS
 
 
@@ -18,8 +18,8 @@ def is_supported(path: Path | str) -> bool:
 
 
 def parse_file(path: Path, config: ParseConfig | None = None,
-               force_ocr_pages: set[int] | None = None) -> ParseResult:
-    suffix = path.suffix.lower()
+               force_ocr_pages: set[int] | None = None, *, suffix: str | None = None) -> ParseResult:
+    suffix = (suffix or path.suffix).lower()
     if suffix in TEXT_EXTENSIONS:
         from .text import parse_text
         return parse_text(path, config)
@@ -29,6 +29,9 @@ def parse_file(path: Path, config: ParseConfig | None = None,
     if suffix == ".xlsx":
         from .xlsx import parse_xlsx
         return parse_xlsx(path, config)
+    if suffix == ".csv":
+        from .csv import parse_csv
+        return parse_csv(path)
     if suffix == ".pdf":
         from .pdf import parse_pdf
         return parse_pdf(path, config, force_ocr_pages)

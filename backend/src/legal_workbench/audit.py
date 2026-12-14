@@ -129,6 +129,11 @@ OPERATIONS = (
     "fact_matrix.add_proposition",
     "fact_matrix.upsert_cell",
     "fact_matrix.remove_cell",
+    # Agent 矩阵提案：提出 / 接受 / 驳回（0014）。
+    "fact_matrix.propose_proposition",
+    "fact_matrix.propose_cell",
+    "fact_matrix.accept_proposal",
+    "fact_matrix.reject_proposal",
     "dispute.add_node",
     "dispute.update_node",
     "dispute.remove_node",

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import io
 import os
 import uuid
 
@@ -252,3 +253,78 @@ def test_source_change_fails_item_and_retry_reuses_job(db, store, settings_for, 
     assert retried.status == "succeeded"
     assert db.execute(select(func.count()).select_from(models.Material)).scalar() == 1
     assert db.get(models.Job, created.job_id).attempt == 1
+
+
+def test_upload_retry_after_association_failure_reuses_published_object(db, store, monkeypatch):
+    """source_root=None: a failed association must retry the published object."""
+    from tests import factories
+    case_id = factories.create_case(db)
+    created = imports.create_upload_intake(
+        db, store, case_id=case_id, source_label="TEST-ONLY", request_key="upload-retry",
+        uploads=[("上传.txt", io.BytesIO(b"TEST-ONLY upload bytes"))])
+    item = items_of(db, created.intake_id)[0]
+    item_id, object_id = item.id, item.stored_object_id
+    stored = db.get(models.StoredObject, object_id)
+    original_sha, original_path = stored.sha256, stored.relative_path
+    real_associate = imports._associate_material
+    calls = {"n": 0}
+
+    def fail_first(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise WorkbenchError(ErrorCode.CONFLICT, "TEST-ONLY association failure")
+        return real_associate(*args, **kwargs)
+
+    monkeypatch.setattr(imports, "_associate_material", fail_first)
+    outcome = imports.process_import_job(get_session_factory(), store, created.job_id)
+    assert outcome.status == "failed" and outcome.failed == 1
+
+    db.expire_all()
+    item = db.get(models.IntakeItem, item_id)
+    assert item.status == "failed" and item.error_code == "conflict"
+    assert item.stored_object_id == object_id and item.material_id is None
+
+    imports.reset_job_for_retry(db, created.job_id)
+    retried = imports.process_import_job(get_session_factory(), store, created.job_id)
+    assert retried.status == "succeeded" and retried.ready == 1
+
+    db.expire_all()
+    item = db.get(models.IntakeItem, item_id)
+    assert item.status == "ready" and item.stored_object_id == object_id
+    assert item.material_id is not None
+    objects = db.execute(select(models.StoredObject)
+                         .where(models.StoredObject.case_id == case_id)).scalars().all()
+    assert len(objects) == 1, objects
+    assert objects[0].id == object_id
+    assert objects[0].sha256 == original_sha and objects[0].relative_path == original_path
+    assert store.verify(objects[0].relative_path, objects[0].sha256, objects[0].size)
+    material_rows = db.execute(select(models.Material)
+                               .where(models.Material.case_id == case_id)).scalars().all()
+    assert len(material_rows) == 1, material_rows
+    assert db.get(models.Job, created.job_id).status == "succeeded"
+
+
+def test_unreadable_directory_aborts_before_the_batch_persists(
+        db, store, settings_for, import_root, monkeypatch):
+    """os.walk errors must fail the request, not silently shrink the batch."""
+    from tests import factories
+    case_id = factories.create_case(db)
+    db.commit()
+    locked = import_root / "locked"
+
+    def walk_with_error(top, topdown=True, onerror=None, followlinks=False):
+        if onerror is not None:
+            onerror(PermissionError(13, "Permission denied", str(locked)))
+        return iter(())
+
+    monkeypatch.setattr(imports.os, "walk", walk_with_error)
+    with pytest.raises(WorkbenchError) as exc:
+        imports.create_intake(
+            db, store, case_id=case_id, source_path=str(import_root),
+            source_label="TEST-ONLY", request_key="unreadable", settings=settings_for)
+
+    assert exc.value.code == ErrorCode.INVALID_PATH
+    assert exc.value.details["relative_source"] == "locked"
+    assert db.execute(select(func.count()).select_from(models.Intake)).scalar() == 0
+    assert db.execute(select(func.count()).select_from(models.IntakeItem)).scalar() == 0
+    assert db.execute(select(func.count()).select_from(models.Job)).scalar() == 0

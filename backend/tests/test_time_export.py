@@ -16,7 +16,8 @@ from legal_workbench.time_export import (
     format_time_entries, sanitize_csv_cell,
 )
 
-HEADERS = ["日期", "案件名称", "工作项", "时长(小时)", "来源", "费率类别", "费率标准", "金额小计"]
+HEADERS = ["日期", "案件名称", "工作项", "时长(小时)", "来源", "费率类别", "币种",
+           "费率标准", "金额小计"]
 DANGEROUS = ("=", "+", "-", "@", "\t", "\r")
 
 
@@ -34,6 +35,7 @@ def _row(**overrides: object) -> dict[str, object]:
         "hours": Decimal("2.5"),
         "source": "manual",
         "rate_category": "诉讼代理",
+        "currency": "CNY",
         "rate_amount": Decimal("800"),
     }
     row.update(overrides)
@@ -60,9 +62,9 @@ def test_rows_render_fee_column_from_hours_and_rate():
     table = _table(content)
     assert table[0] == HEADERS
     assert table[1] == ["2026-12-02", "TEST-ONLY 甲诉乙合同纠纷", "阅卷", "2.50",
-                        "manual", "诉讼代理", "800.00", "2000.00"]
-    assert table[2][6:] == ["5.30", "1.33"]
-    assert table[3][3] == "3.00" and table[3][7] == "2888.80"
+                        "manual", "诉讼代理", "CNY", "800.00", "2000.00"]
+    assert table[2][6:] == ["CNY", "5.30", "1.33"]
+    assert table[3][3] == "3.00" and table[3][8] == "2888.80"
 
 
 def test_numeric_strings_are_rendered_as_numbers_not_formulas():
@@ -70,14 +72,29 @@ def test_numeric_strings_are_rendered_as_numbers_not_formulas():
 
     cells = _table(content)[1]
     assert cells[3] == "1.25"
-    assert cells[6] == "-500.00"  # 真实负数按数字渲染，不加单引号
-    assert cells[7] == "-625.00"
+    assert cells[7] == "-500.00"  # 真实负数按数字渲染，不加单引号
+    assert cells[8] == "-625.00"
 
 
 def test_missing_columns_degrade_to_empty_cells():
     content, _ = format_time_entries([{"node_title": "仅标题"}])
 
-    assert _table(content)[1] == ["", "", "仅标题", "", "", "", "", ""]
+    assert _table(content)[1] == ["", "", "仅标题", "", "", "", "", "", ""]
+
+
+def test_formatter_does_not_invent_a_currency_for_legacy_callers():
+    """格式化层只渲染传入的币种；旧调用不传时留空，不自行补默认币种。
+
+    回落到默认费率是导出服务（time_entries）的职责，那里会带上实际费率的币种。
+    """
+    content, _ = format_time_entries([
+        _row(currency=None),
+        {"node_title": "旧行无币种"},
+    ])
+
+    table = _table(content)
+    assert table[1][6] == ""
+    assert table[2][6] == ""
 
 
 def test_datetime_and_iso_date_both_render_as_text():
@@ -94,10 +111,11 @@ def test_datetime_and_iso_date_both_render_as_text():
 ])
 def test_formula_payloads_are_neutralised_in_every_text_column(payload: str):
     content, _ = format_time_entries([_row(case_name=payload, node_title=payload,
-                                          source=payload, rate_category=payload)])
+                                          source=payload, rate_category=payload,
+                                          currency=payload)])
 
     cells = _table(content)[1]
-    for index in (1, 2, 4, 5):  # 案件名称 / 工作项 / 来源 / 费率类别
+    for index in (1, 2, 4, 5, 6):  # 案件名称 / 工作项 / 来源 / 费率类别 / 币种
         assert cells[index] == "'" + payload, f"第 {index} 列未拦截公式注入"
     for cell in cells:
         assert not cell.startswith(DANGEROUS), f"仍以危险字符开头：{cell!r}"

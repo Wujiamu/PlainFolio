@@ -3,8 +3,12 @@
  * - 分币种展示有向资金流，线宽按金额缩放，绝不跨币种混算；
  * - 高亮回流闭环与无金额边；
  * - 支持点选关系边跳转审阅及导出专项 SVG/PNG 与触发 D1 审阅导出。
+ *
+ * 作用域：外层按 caseId + graphId 重挂载内部状态，切图时 A 的金额、明细与导出入口
+ * 立即消失；请求统一由 effect 的 AbortController 作废，重试复用同一 effect，
+ * 旧图迟到的响应不写入新图。
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { describeError } from '../api/client';
 import { graphApi } from '../api/endpoints';
 import type { FundFlowAnalysisOut } from '../api/endpoints';
@@ -15,7 +19,24 @@ function formatYuan(cents: number): string {
   return (cents / 100).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-export function FundFlowView({
+interface FundFlowViewProps {
+  caseId?: string;
+  graphId: string;
+  graphTitle: string;
+  ws: GraphSnapshot;
+  initialAnalysis?: FundFlowAnalysisOut;
+  onSelectRelation: (relationId: string) => void;
+  /** D1 入口：把当前币种交给工作区，由服务端按同一批资金边出具。 */
+  onOpenExportDialog?: (currency: string) => void;
+  onLocalError?: (msg: string) => void;
+}
+
+export function FundFlowView(props: FundFlowViewProps) {
+  // 作用域变化即重挂载：旧图的金额、币种选择与导出入口不进入新图。
+  return <FundFlowViewInner key={`${props.caseId ?? ''}:${props.graphId}`} {...props} />;
+}
+
+function FundFlowViewInner({
   caseId,
   graphId,
   graphTitle,
@@ -24,45 +45,46 @@ export function FundFlowView({
   onSelectRelation,
   onOpenExportDialog,
   onLocalError,
-}: {
-  caseId?: string;
-  graphId: string;
-  graphTitle: string;
-  ws: GraphSnapshot;
-  initialAnalysis?: FundFlowAnalysisOut;
-  onSelectRelation: (relationId: string) => void;
-  onOpenExportDialog?: (format: 'svg' | 'png') => void;
-  onLocalError?: (msg: string) => void;
-}) {
+}: FundFlowViewProps) {
   const [data, setData] = useState<FundFlowAnalysisOut | null>(initialAnalysis ?? null);
   const [loading, setLoading] = useState(!initialAnalysis && Boolean(caseId));
   const [error, setError] = useState('');
+  const [retryNonce, setRetryNonce] = useState(0);
   const [selectedCurrency, setSelectedCurrency] = useState('');
 
-  const load = useCallback(async (signal?: AbortSignal) => {
+  // 重试只递增 nonce，由同一个 effect 重新发起请求并持有新的 AbortController。
+  useEffect(() => {
     if (initialAnalysis) {
       setData(initialAnalysis);
+      setError('');
+      setLoading(false);
       return;
     }
-    if (!caseId) return;
-    setLoading(true);
-    setError('');
-    try {
-      const out = await graphApi.fundFlows(caseId, graphId, signal);
-      if (signal?.aborted) return;
-      setData(out);
-    } catch (cause: unknown) {
-      if (!signal?.aborted) setError(describeError(cause));
-    } finally {
-      if (!signal?.aborted) setLoading(false);
+    if (!caseId) {
+      setData(null);
+      setError('');
+      setLoading(false);
+      return;
     }
-  }, [caseId, graphId, initialAnalysis]);
-
-  useEffect(() => {
     const controller = new AbortController();
-    void load(controller.signal);
+    const { signal } = controller;
+    setData(null);
+    setError('');
+    setLoading(true);
+    graphApi.fundFlows(caseId, graphId, signal).then(
+      (out) => {
+        if (signal.aborted) return;
+        setData(out);
+        setLoading(false);
+      },
+      (cause: unknown) => {
+        if (signal.aborted) return;
+        setError(describeError(cause));
+        setLoading(false);
+      },
+    );
     return () => controller.abort();
-  }, [load]);
+  }, [caseId, graphId, initialAnalysis, retryNonce]);
 
   const currencyCodes = useMemo(() => Object.keys(data?.currencies ?? {}).sort(), [data]);
   const activeCurrency = useMemo(() => {
@@ -108,7 +130,7 @@ export function FundFlowView({
     return (
       <div className="graph-error-inline" role="alert" style={{ padding: 16 }}>
         资金流向加载失败：{error}{' '}
-        <button type="button" onClick={() => void load()}>重试</button>
+        <button type="button" onClick={() => setRetryNonce((value: number) => value + 1)}>重试</button>
       </div>
     );
   }
@@ -164,7 +186,7 @@ export function FundFlowView({
             </>
           ) : null}
           {onOpenExportDialog ? (
-            <button type="button" onClick={() => onOpenExportDialog('svg')}>
+            <button type="button" onClick={() => onOpenExportDialog(activeCurrency)}>
               合规审阅导出（D1）
             </button>
           ) : null}

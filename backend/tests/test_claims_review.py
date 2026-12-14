@@ -560,6 +560,29 @@ def test_group_currency_change_cannot_relabel_an_explicit_source(db):
     assert [row.currency for row in snapshot.groups if row.id == other_group.id] == ["USD"]
 
 
+def test_claim_source_currency_and_nullable_patch_replay(db):
+    case_id = create_case(db)
+    db.commit()
+    source = _source(db, case_id=case_id, text_body="合同价款100元", raw="100元", amount=Decimal("100"))
+    group = _group(db, case_id, currency="USD").groups[0]
+    for actor in ("human", "agent"):
+        assert _codes(lambda: _item(db, case_id, group.id, 10000, actor=actor, request_key=f"wrong-{actor}",
+                                    segment_id=source["segment_id"])) == ErrorCode.INVALID_INPUT
+        db.rollback()
+    result = claims.add_item(db, AddClaimItemInput(
+        case_id=case_id, group_id=group.id, title="TEST-ONLY 换算", category="principal", amount_cents=1400,
+        calc_note="100 CNY 按约定汇率换算为 14 USD", segment_id=source["segment_id"],
+    ), actor="human", entry="local-web")
+    item = result.items[0]
+    def submit(changes):
+        return claims.update_item(db, UpdateClaimItemInput(
+            case_id=case_id, item_id=item.id, expected_revision=item.revision,
+            request_key="TEST-ONLY-patch", changes=changes), actor="agent", entry="mcp")
+    initial = submit(ClaimItemChanges(title="修改名称"))
+    assert submit(ClaimItemChanges(title="修改名称")).last_change_id == initial.last_change_id
+    assert _codes(lambda: submit(ClaimItemChanges(title="修改名称", calc_note=None))) == ErrorCode.CONFLICT
+
+
 # --- 4. 确认：逐项验证 + 人工变更记录 --------------------------------------
 
 def test_accept_all_requires_the_exact_displayed_set(db, app_engine):

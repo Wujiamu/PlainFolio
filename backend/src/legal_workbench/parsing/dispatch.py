@@ -13,5 +13,5 @@ from ..config import Settings
 from .adapter import call, to_parse_config
 
 
-def parse_file(path: Path, settings: Settings | None = None):
-    return call(_parse_file, path, to_parse_config(settings))
+def parse_file(path: Path, settings: Settings | None = None, *, suffix: str | None = None):
+    return call(_parse_file, path, to_parse_config(settings), suffix=suffix)

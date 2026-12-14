@@ -107,12 +107,17 @@ def test_cli_analysis_save_and_review(env, import_root):
                                "--content", "分析结论：合同有效。", "--statement-kind",
                                "agent_analysis", "--source-ref", ref).stdout)
     assert saved["revision"] == 0
-    reviewed = json.loads(run_cli("review-analysis", "--case-id", case_id,
+    reviewed = run_cli("review-analysis", "--case-id", case_id,
                                   "--analysis-id", saved["analysis_id"],
                                   "--version-id", saved["version_id"],
                                   "--expected-revision", "0",
-                                  "--review-status", "approved").stdout)
-    assert reviewed["review_status"] == "approved"
+                                  "--review-status", "approved")
+    assert reviewed.returncode == 2
+    assert json.loads(reviewed.stderr)["code"] == "forbidden"
+    version = json.loads(run_cli("get-analysis-version", "--case-id", case_id,
+                                 "--analysis-id", saved["analysis_id"],
+                                 "--version-id", saved["version_id"]).stdout)
+    assert version["review_status"] == "pending"
 
 
 def _mcp_params() -> StdioServerParameters:

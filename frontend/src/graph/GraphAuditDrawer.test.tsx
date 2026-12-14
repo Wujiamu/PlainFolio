@@ -343,6 +343,110 @@ describe('GraphAuditDrawer', () => {
     await user.click(screen.getByRole('tab', { name: /强指纹碰撞/ }));
     expect((screen.getByRole('button', { name: '创建关联关系' }) as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it('关闭后重新打开重新发起审计，旧 in-flight 结果不得回填', async () => {
+    const user = userEvent.setup();
+    const slowOld = deferred<GraphAuditOut>();
+    const fastNew = deferred<GraphAuditOut>();
+    auditMock
+      .mockImplementationOnce(() => slowOld.promise)
+      .mockImplementationOnce(() => fastNew.promise);
+
+    const props = {
+      onClose: vi.fn(),
+      caseId: CASE_ID,
+      graphId: GRAPH_ID,
+      readOnly: false,
+      onOpenSourcePreview: vi.fn(),
+      onAddOrphanEntity: vi.fn(),
+      onCreateAffiliateRelation: vi.fn(),
+    };
+
+    const { rerender } = render(<GraphAuditDrawer open {...props} />);
+    expect(await screen.findByText('正在加载防漏审计结果…')).toBeTruthy();
+
+    rerender(<GraphAuditDrawer open={false} {...props} />);
+    rerender(<GraphAuditDrawer open {...props} />);
+    expect(await screen.findByText('正在加载防漏审计结果…')).toBeTruthy();
+    await waitFor(() => expect(auditMock).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      fastNew.resolve(buildAudit({
+        orphan_orgs: [{
+          name: '重新审计孤儿机构有限公司', mention_count: 2, material_count: 1,
+          material_ids: ['m-3'], sample_segments: [],
+        }],
+      }));
+    });
+    await user.click(await screen.findByRole('tab', { name: /孤儿机构（1）/ }));
+
+    await act(async () => {
+      slowOld.resolve(buildAudit({
+        orphan_orgs: [{
+          name: '旧图孤儿机构有限公司', mention_count: 9, material_count: 3,
+          material_ids: ['m-3'], sample_segments: [],
+        }],
+      }));
+    });
+
+    expect(screen.getByText('重新审计孤儿机构有限公司')).toBeTruthy();
+    expect(screen.queryByText('旧图孤儿机构有限公司')).toBeNull();
+    expect((screen.getByRole('button', { name: '添加为案件主体' }) as HTMLButtonElement).disabled)
+      .toBe(false);
+  });
+
+  it('庭前体检进行中关闭再打开后仍可重新运行，旧请求不占住 busy', async () => {
+    const user = userEvent.setup();
+    const topologyMock = vi.mocked(graphAssistApi.topologyAudit);
+    const slow = deferred<{ large_fund_cents: number; findings: never[] }>();
+    topologyMock.mockImplementationOnce(() => slow.promise);
+
+    const props = {
+      onClose: vi.fn(),
+      caseId: CASE_ID,
+      graphId: GRAPH_ID,
+      readOnly: false,
+      onOpenSourcePreview: vi.fn(),
+      onAddOrphanEntity: vi.fn(),
+      onCreateAffiliateRelation: vi.fn(),
+    };
+
+    const { rerender } = render(<GraphAuditDrawer open {...props} />);
+    const dialog = await screen.findByRole('dialog', { name: '防漏审计' });
+    await within(dialog).findByText(/共 4 份/);
+    await user.click(within(dialog).getByRole('tab', { name: /庭前结构洞体检/ }));
+    await user.click(within(dialog).getByRole('button', { name: '运行庭前体检' }));
+    expect((within(dialog).getByRole('button', { name: '体检中…' }) as HTMLButtonElement).disabled)
+      .toBe(true);
+
+    rerender(<GraphAuditDrawer open={false} {...props} />);
+    rerender(<GraphAuditDrawer open {...props} />);
+    const reopened = await screen.findByRole('dialog', { name: '防漏审计' });
+    await within(reopened).findByText(/共 4 份/);
+    await user.click(within(reopened).getByRole('tab', { name: /庭前结构洞体检/ }));
+
+    const runBtn = within(reopened).getByRole('button', { name: '运行庭前体检' }) as HTMLButtonElement;
+    expect(runBtn.disabled).toBe(false);
+
+    topologyMock.mockResolvedValueOnce({
+      large_fund_cents: 10_000_000,
+      findings: [{
+        code: 'fund_without_basis',
+        severity: 'high',
+        title: '大额资金往来缺少基础法律关系',
+        detail: '甲公司 与 乙公司 之间存在大额资金往来。',
+        entity_ids: ['ent-a', 'ent-b'],
+        relation_ids: ['rel-1'],
+        suggestion: '补充借款合同。',
+      }],
+    });
+    await user.click(runBtn);
+    expect(await within(reopened).findByText(/大额资金往来缺少基础法律关系/)).toBeTruthy();
+
+    // 旧请求此刻才返回：不得覆盖新结果，也不得把 busy 再置回。
+    await act(async () => { slow.resolve({ large_fund_cents: 0, findings: [] }); });
+    expect(within(reopened).getByText(/大额资金往来缺少基础法律关系/)).toBeTruthy();
+  });
 });
 
 describe('InspectorPanel · 全案共现秒查', () => {

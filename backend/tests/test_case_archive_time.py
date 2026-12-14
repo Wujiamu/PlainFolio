@@ -1,8 +1,11 @@
 """Case archive and persisted time entries (0006). Real PostgreSQL, TEST-ONLY data."""
 from __future__ import annotations
 
+import csv
+import io
 import uuid
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 
 import pytest
 from sqlalchemy import select
@@ -408,3 +411,136 @@ def test_time_rate_setup_gate_csv_export_formula_safety_and_mcp_absence(client, 
     # 4. MCP 依然不得暴露任何工时写/费率/导出工具
     mcp_names = {t.name for t in mcp_server.server._tool_manager.list_tools()}
     assert not any("time" in name or "rate" in name for name in mcp_names)
+
+
+def _csv_table(content: bytes) -> list[list[str]]:
+    return list(csv.reader(io.StringIO(content.decode("utf-8-sig"))))
+
+
+def test_csv_export_marks_currency_for_same_label_rates(client):
+    """CNY 与 USD 同名费率必须在逐行币种列区分，否则收件人会跨币种合计。"""
+    case_id = new_case(client, "TEST-ONLY 分币种导出")
+    for payload in (
+        {"code": "advisor-cny", "label": "顾问费", "currency": "CNY",
+         "hourly_rate_cents": 100000, "position": 0, "is_default": True},
+        {"code": "advisor-usd", "label": "顾问费", "currency": "USD",
+         "hourly_rate_cents": 350000, "position": 1, "is_default": False},
+    ):
+        saved = client.post("/api/v1/time/rates", json=payload)
+        assert saved.status_code == 200, saved.text
+    for code, hours in (("advisor-cny", 2), ("advisor-usd", 1)):
+        entry = client.post(f"/api/v1/cases/{case_id}/time/entries", json={
+            "case_id": case_id, "node_title": "顾问工作", "hours": hours,
+            "work_date": "2026-12-03", "rate_category": code})
+        assert entry.status_code == 200, entry.text
+
+    exported = client.get(f"/api/v1/cases/{case_id}/time/export")
+    assert exported.status_code == 200, exported.text
+    table = _csv_table(exported.content)
+    column = {name: index for index, name in enumerate(table[0])}
+    assert "币种" in column
+    by_currency = {row[column["币种"]]: row for row in table[1:]}
+    assert set(by_currency) == {"CNY", "USD"}
+    for currency, rate, fee in (("CNY", "1000.00", "2000.00"),
+                                ("USD", "3500.00", "3500.00")):
+        row = by_currency[currency]
+        assert row[column["费率类别"]] == "顾问费"
+        assert row[column["费率标准"]] == rate
+        assert row[column["金额小计"]] == fee
+
+
+def test_rate_rename_preserves_currency_amount_default_and_position(client):
+    """已有非默认 3500 USD 费率只改名时，其余字段原样保留。"""
+    default = client.post("/api/v1/time/rates", json={
+        "code": "partner", "label": "主办律师", "currency": "CNY",
+        "hourly_rate_cents": 200000, "position": 0, "is_default": True})
+    assert default.status_code == 200, default.text
+    created = client.post("/api/v1/time/rates", json={
+        "code": "senior-usd", "label": "资深顾问", "currency": "USD",
+        "hourly_rate_cents": 350000, "position": 3, "is_default": False})
+    assert created.status_code == 200, created.text
+    before = next(item for item in created.json()["items"] if item["code"] == "senior-usd")
+
+    renamed = client.post("/api/v1/time/rates", json={
+        "code": before["code"], "label": "资深顾问（改名）",
+        "currency": before["currency"],
+        "hourly_rate_cents": before["hourly_rate_cents"],
+        "position": before["position"], "is_default": before["is_default"]})
+    assert renamed.status_code == 200, renamed.text
+    after = next(item for item in renamed.json()["items"] if item["code"] == "senior-usd")
+    assert after["id"] == before["id"]
+    assert after["label"] == "资深顾问（改名）"
+    assert after["currency"] == "USD"
+    assert after["hourly_rate_cents"] == 350000
+    assert after["position"] == 3
+    assert after["is_default"] is False
+    assert renamed.json()["default_code"] == "partner"
+
+
+def test_export_falls_back_to_default_rate_for_legacy_entries(client, db):
+    """旧条目没有费率或编码已失效时，沿用默认费率计价并写明其币种。"""
+    case_id = new_case(client, "TEST-ONLY 旧费率导出")
+    saved = client.post("/api/v1/time/rates", json={
+        "code": "partner", "label": "主办律师", "currency": "CNY",
+        "hourly_rate_cents": 200000, "position": 0, "is_default": True})
+    assert saved.status_code == 200, saved.text
+    db.add_all([
+        models.TimeEntry(
+            id=uuid.uuid4(), case_id=uuid.UUID(case_id), node_id=None,
+            node_title="旧工时-无费率", work_date=date(2026, 12, 3),
+            hours=Decimal("1.00"), source="manual", started_at=None,
+            stopped_at=None, note=None, rate_category=None, created_by="human"),
+        models.TimeEntry(
+            id=uuid.uuid4(), case_id=uuid.UUID(case_id), node_id=None,
+            node_title="旧工时-未知编码", work_date=date(2026, 12, 3),
+            hours=Decimal("1.00"), source="manual", started_at=None,
+            stopped_at=None, note=None, rate_category="legacy-unknown",
+            created_by="human"),
+    ])
+    db.commit()
+
+    exported = client.get(f"/api/v1/cases/{case_id}/time/export")
+    assert exported.status_code == 200, exported.text
+    table = _csv_table(exported.content)
+    column = {name: index for index, name in enumerate(table[0])}
+    by_title = {row[column["工作项"]]: row for row in table[1:]}
+    for title in ("旧工时-无费率", "旧工时-未知编码"):
+        row = by_title[title]
+        assert row[column["费率类别"]] == "主办律师"
+        assert row[column["币种"]] == "CNY"
+        assert row[column["费率标准"]] == "2000.00"
+        assert row[column["金额小计"]] == "2000.00"
+
+    # 旧筛选语义：无类别条目按默认费率归类，能被默认编码筛出；
+    # 编码已失效的条目仍按自身编码归类，不会被默认编码筛出。
+    filtered = client.get(
+        f"/api/v1/cases/{case_id}/time/export", params={"rate_category": "partner"})
+    assert filtered.status_code == 200, filtered.text
+    filtered_table = _csv_table(filtered.content)
+    filtered_column = {name: index for index, name in enumerate(filtered_table[0])}
+    assert {row[filtered_column["工作项"]] for row in filtered_table[1:]} == {"旧工时-无费率"}
+
+def test_rate_category_hourly_rate_cents_is_strict_non_negative(client):
+    for bad in (True, False, 1.5, "200000", -1, 2**53):
+        resp = client.post(
+            "/api/v1/time/rates",
+            json={
+                "code": "partner",
+                "label": "主办律师",
+                "currency": "CNY",
+                "hourly_rate_cents": bad,
+            },
+        )
+        assert resp.status_code == 422, (bad, resp.text)
+
+    ok = client.post(
+        "/api/v1/time/rates",
+        json={
+            "code": "partner",
+            "label": "主办律师",
+            "currency": "CNY",
+            "hourly_rate_cents": 0,
+        },
+    )
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["items"][0]["hourly_rate_cents"] == 0

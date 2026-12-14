@@ -111,7 +111,3 @@ export function relationKindLabel(rules: GraphRules, kind: string): string {
 export function channelLabel(rules: GraphRules, channel: string): string {
   return optionLabel(rules.consent_channels, channel);
 }
-
-export function credibilityLabel(rules: GraphRules, value: string): string {
-  return credibilityRule(rules, value).label;
-}

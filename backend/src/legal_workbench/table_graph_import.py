@@ -1,4 +1,8 @@
-"""Deterministic spreadsheet column mapping and relation-graph import (Wave 2B)."""
+"""确定性表格（.xlsx / .csv）列映射预览、出边编译与关系图批处理导入服务。
+
+支持三步确定性导入：预览工作表与表头样本 → 按列映射校验字段、拆分双向收支并按主体对/币种聚合 →
+通过 ``graph.py`` 命令统一落地新主体、关系边与材料出处（支持 ``request_key`` 幂等与冲突跳过）。
+"""
 from __future__ import annotations
 
 import csv
@@ -16,7 +20,7 @@ from pydantic import Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import cases, evidence_catalog, graph, graph_rules, materials, models
+from . import cases, evidence_catalog, file_format, graph, graph_rules, materials, models
 from .errors import ErrorCode, WorkbenchError
 from .schemas import (
     AddEntityInput,
@@ -192,6 +196,7 @@ def _read_table_rows(data: bytes, suffix: str, sheet_name: str | None) -> tuple[
 
 def _material_table_bytes(session: Session, storage: Storage, case_id: UUID,
                           material_id: UUID) -> tuple[bytes, str]:
+    """校验同案表格材料原件完整性、10 MB 大小上限与后缀白名单后读取原始字节。"""
     material = materials._material_or_error(session, case_id, material_id)
     if material.original_file_version_id is None:
         raise _err(ErrorCode.NOT_FOUND, "材料尚无原件版本", material_id=str(material_id))
@@ -205,14 +210,13 @@ def _material_table_bytes(session: Session, storage: Storage, case_id: UUID,
         raise _err(ErrorCode.INTEGRITY_ERROR, "文件内容与登记哈希不一致", stored_object_id=str(stored.id))
     if stored.size > MAX_IMPORT_BYTES:
         raise _err(ErrorCode.INVALID_INPUT, "表格文件超过 10 MB，请先裁剪或分拆", size=stored.size)
-    stored_suffix = PurePosixPath(stored.relative_path).suffix.lower()
-    display_suffix = PurePosixPath(material.display_name).suffix.lower()
-    if stored_suffix in TABLE_SUFFIXES:
-        suffix = stored_suffix
-    elif stored_suffix in ("", ".bin") and display_suffix in TABLE_SUFFIXES:
-        suffix = display_suffix
-    else:
-        suffix = stored_suffix or display_suffix
+    suffix = file_format.version_suffix(session, version, stored)
+    physical_suffix = PurePosixPath(stored.relative_path).suffix.lower()
+    if suffix not in TABLE_SUFFIXES and physical_suffix in ("", ".bin"):
+        display_suffix = PurePosixPath(material.display_name).suffix.lower()
+        if display_suffix in TABLE_SUFFIXES:
+            suffix = display_suffix
+    if suffix not in TABLE_SUFFIXES:
         raise _err(ErrorCode.UNSUPPORTED_FORMAT, "仅支持 .xlsx / .csv 表格导入关系图", suffix=suffix)
     return storage.managed_path(stored.relative_path).read_bytes(), suffix
 
@@ -295,7 +299,7 @@ def preview_table_columns(
     sheet_name: str | None = None,
     header_row: int = 1,
 ) -> TablePreviewOutput:
-    """Inspect sheet names, header labels and up to 20 sample rows."""
+    """解析已导入材料或临时上传表格的工作表列表、表头列名与前 20 行数据样本。"""
     if not 1 <= header_row <= 100:
         raise _err(ErrorCode.INVALID_INPUT, "表头行号须在 1 到 100 之间", header_row=header_row)
     if (material_id is None) == (file_bytes is None):
@@ -388,6 +392,7 @@ def _ruled_out_pairs(session: Session, case_id: UUID, relation_kind: str) -> set
 
 
 def _validate_compile_input(payload: TableCompileInput) -> tuple[str, str, str, int | None]:
+    """校验表格编译参数：关系类型合法性、起终点必填性、默认币种与非负最小金额门槛。"""
     rules = graph_rules.get_rules()
     if not graph_rules.valid_relation_kind(rules, payload.relation_kind):
         raise _err(ErrorCode.INVALID_INPUT, f"未知关系类型：{payload.relation_kind}")
@@ -427,7 +432,10 @@ def _parse_row(
     entity_map: dict[str, models.CaseEntity],
     ruled_out_pairs: set[tuple[UUID, UUID]] | None = None,
 ) -> tuple[dict[str, Any] | None, TableSkippedRow | None]:
-    """Validate and normalize one table row; returns (parsed_dict, skipped_row)."""
+    """校验并规范化单行表格数据，返回 ``(解析结果字典, 跳过原因)``。
+
+    支持按方向列或负号金额自动翻转起终点、行内币种识别、持股比例解析，以及同点环与已排除关系拦截。
+    """
     raw_copy = list(raw_row)
     from_name = _cell_at(raw_row, payload.from_col) or from_const
     to_name = _cell_at(raw_row, payload.to_col) or to_const
@@ -512,6 +520,7 @@ def _build_compiled_edge(
     relation_kind: str,
     selected_sheet: str,
 ) -> CompiledTableEdge:
+    """将单组聚合后的表格行桶构建为带有起止日期、交易笔数与出处摘要的编译边。"""
     from_eid = bucket["from_entity_id"]
     to_eid = bucket["to_entity_id"]
     existing_entry = (
@@ -550,7 +559,11 @@ def compile_table_relations(
     case_id: UUID,
     payload: TableCompileInput,
 ) -> TableCompileOutput:
-    """Compile spreadsheet rows into deterministic entity/relation proposals."""
+    """在案件共享锁下将表格数据编译为确定性的新主体与关系边提案（不写入数据库）。
+
+    自动匹配既有主体及别名、跳过无效或已人工排除（ruled_out）的关系对，
+    并按配置决定按 ``(起点, 终点, 币种)`` 聚合或逐行保留。
+    """
     cases.lock_case_shared(session, case_id)
     if payload.graph_id is not None:
         graph._graph_or_error(session, case_id, payload.graph_id)
@@ -697,7 +710,7 @@ def _attach_material_source(
     actor: str,
     entry: str,
 ) -> GraphWorkspace:
-    """Attach material source to relation_id and promote suspected -> evidenced."""
+    """为指定关系边挂载表格材料出处，并在关系处于 ``suspected`` 时自动升级为 ``evidenced``。"""
     ws = graph.add_source(
         session,
         AddSourceInput(
@@ -736,6 +749,7 @@ def _create_missing_entities(
     actor: str,
     entry: str,
 ) -> tuple[int, GraphWorkspace | None]:
+    """通过 ``graph.add_entity`` 逐个创建缺失主体并回填 ID 映射（支持子 request_key 重试幂等）。"""
     created = 0
     last_ws: GraphWorkspace | None = None
     for idx, spec in enumerate(new_entities):
@@ -783,6 +797,11 @@ def _commit_edge(
     actor: str,
     entry: str,
 ) -> tuple[int, int, GraphWorkspace | None, list[TableSkippedRow]]:
+    """将单条编译后的关系边及其材料出处写入目标关系图。
+
+    若同对主体已有其他币种关系则记录 ``currency_conflict_same_pair`` 跳过；
+    既有关系补充材料出处后自动将 ``suspected`` 升级为 ``evidenced`` 并确保加入当前视图。
+    """
     from_id = edge.from_entity_id or entity_map[_norm_name(edge.from_name)]
     to_id = edge.to_entity_id or entity_map[_norm_name(edge.to_name)]
     existing_entry = relation_map.get((from_id, to_id))
@@ -897,7 +916,11 @@ def commit_table_relations(
     actor: str = "human",
     entry: str = "local-web",
 ) -> TableCommitOutput:
-    """Persist compiled entities, relations and material sources via graph.py commands."""
+    """将编译确认的表格主体、关系边与材料出处正式写入工作区。
+
+    Agent 调用必须携带 ``request_key``；先校验案件可写与待确认冲突并释放预检读锁，
+    随后逐个调用 ``graph.py`` 写命令完成落库并返回最新工作区快照。
+    """
     if actor == "agent" and not payload.request_key:
         raise _err(ErrorCode.INVALID_INPUT, "Agent 表格导入必须带 request_key")
     cases.lock_case_writable(session, case_id, archived_message=graph.ARCHIVED_MESSAGE)

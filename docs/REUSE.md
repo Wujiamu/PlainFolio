@@ -115,3 +115,9 @@ OCR 模型文件（`det.onnx`、`rec.onnx`、`cls.onnx`）由 `scripts/install_o
 - PostgreSQL 18（PostgreSQL License），macOS Homebrew 安装于 `/opt/homebrew/opt/postgresql@18/bin`，Windows 默认安装于 `C:\Program Files\PostgreSQL\18\bin`（均支持 `LWB_PG_BIN` 与 `PATH` 解析）。
 - Python 3.13。前端构建与测试使用 npm，Node.js 版本范围见 [前端清单](../frontend/package.json)。
 - 系统字体（macOS `Hiragino Sans GB` / Windows 微软雅黑 `msyh.ttc` / 黑体 `simhei.ttf` / 宋体 `simsun.ttc` / Linux Noto CJK）仅用于测试及仿真样本生成，不参与生产解析路径。
+
+## 内置开源字体
+
+| 字库 | 版本与来源 | 许可证 | 用途 |
+|---|---|---|---|
+| `Noto Serif SC`（常规体 + 粗体） | 2.003，由官方 `notofonts/noto-cjk` 仓库 `NotoSerifSC-VF.ttf`（`wght=400` / `700`）静态实例化 | SIL OFL 1.1（随包附 [OFL.txt](../packages/plainfolio-dossier/src/plainfolio_dossier/fonts/OFL.txt)） | 内置于 `packages/plainfolio-dossier/src/plainfolio_dossier/fonts/` 并随桌面安装包分发，离线生成法院装卷合订 PDF 封面、目录、分隔页与页码 |

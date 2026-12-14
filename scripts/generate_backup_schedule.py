@@ -91,6 +91,11 @@ def _cmd(value: str) -> str:
     return '"' + value.replace('"', '\\"') + '"'
 
 
+def _cron_escape(text: str) -> str:
+    """cron 把未转义的 % 当作换行；命令行里的每个 % 都要转义一次。"""
+    return text.replace("%", r"\%")
+
+
 def _is_within(child: Path, parent: Path) -> bool:
     try:
         return os.path.commonpath([str(child), str(parent)]) == str(parent)
@@ -161,13 +166,14 @@ def render_cron(*, project_root: Path, backup_dir: Path, hour: int,
                 python: Path) -> str:
     backend = project_root / "backend"
     log_file = project_root.joinpath(*LOG_SUBDIR) / "backup.log"
-    stamp = r"+\%Y\%m\%d-\%H\%M\%S"
+    stamp = "+%Y%m%d-%H%M%S"
     line = (
         f"0 {hour} * * * mkdir -p {_posix(log_file.parent)} && "
         f"cd {_posix(backend)} && {_posix(python)} -m legal_workbench.cli backup "
         f'--destination {_posix(backup_dir)}/"$(date {stamp})" '
         f">> {_posix(log_file)} 2>&1"
     )
+    line = _cron_escape(line)
     comments = [
         "素章（法律工作台）每日定时备份模板（cron，共 5 段：分 时 日 月 周）。",
         "由 scripts/generate_backup_schedule.py 生成；本生成器只打印文本，"

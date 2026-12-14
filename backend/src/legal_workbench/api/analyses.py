@@ -114,12 +114,18 @@ def get_analysis_coverage(
 def list_review_links(
     case_id: str,
     analysis_id: str | None = Query(None),
+    analysis_version_id: str | None = Query(None),
+    document_sha256: str | None = Query(None, pattern=r"^[0-9a-f]{64}$"),
     session: Session = Depends(get_db),
 ) -> ReviewWorkbenchOutput:
     return review_workbench.list_links(
         session,
         uuid_of(case_id, "case_id"),
         analysis_id=uuid_of(analysis_id, "analysis_id") if analysis_id else None,
+        analysis_version_id=(
+            uuid_of(analysis_version_id, "analysis_version_id") if analysis_version_id else None
+        ),
+        document_sha256=document_sha256,
     )
 
 

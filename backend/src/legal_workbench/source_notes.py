@@ -1,11 +1,11 @@
 """Same-case notes tied to a fixed file version, with a one-time human review."""
-from pathlib import PurePosixPath
 
 import pypdfium2 as pdfium
+from PIL import Image
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from . import cases, models
+from . import cases, file_format, models
 from .pdf_preview import pdf_lock
 from .storage import Storage
 from .db import update_with_revision
@@ -15,11 +15,15 @@ from .schemas import (
     ListAnnotationsOutput, ReviewAnnotationInput,
 )
 
+# Frame numbers only make sense for images that can hold more than one frame.
+# api/files.py imports this so preview, save and export address the same frame.
+MULTI_FRAME_IMAGE_SUFFIXES = frozenset({".tif", ".tiff", ".gif", ".webp"})
+
 
 def _output(row, name) -> AnnotationOutput:
     return AnnotationOutput(
         annotation_id=row.id, case_id=row.case_id, file_version_id=row.file_version_id,
-        page=row.page, author=row.author, kind=row.kind, body=row.body,
+        page=row.page, frame=row.frame, author=row.author, kind=row.kind, body=row.body,
         bbox=row.bbox, reviewed_text=row.reviewed_text, revision=row.revision,
         created_at=row.created_at, display_name=name)
 
@@ -41,7 +45,7 @@ def create_annotation(session: Session, payload: CreateAnnotationInput, *,
         raise WorkbenchError(ErrorCode.INVALID_INPUT, "标注不能为空")
     if payload.page is not None:
         stored = session.get(models.StoredObject, version.stored_object_id)
-        if PurePosixPath(stored.relative_path).suffix.lower() != ".pdf":
+        if stored is None or file_format.version_suffix(session, version, stored) != ".pdf":
             raise WorkbenchError(ErrorCode.INVALID_INPUT, "页码仅适用于 PDF")
         if stored.integrity_status != "ok" or not storage.verify(
                 stored.relative_path, stored.sha256, stored.size):
@@ -53,12 +57,29 @@ def create_annotation(session: Session, payload: CreateAnnotationInput, *,
                     raise WorkbenchError(ErrorCode.INVALID_INPUT, "标注页码超出 PDF 范围")
         except (pdfium.PdfiumError, ValueError, FileNotFoundError) as exc:
             raise WorkbenchError(ErrorCode.UNSUPPORTED_FORMAT, "无法读取 PDF 页码") from exc
+    if payload.frame is not None:
+        stored = session.get(models.StoredObject, version.stored_object_id)
+        if stored is None or file_format.version_suffix(session, version, stored) not in MULTI_FRAME_IMAGE_SUFFIXES:
+            raise WorkbenchError(ErrorCode.INVALID_INPUT, "帧号仅适用于多帧图片")
+        if stored.integrity_status != "ok" or not storage.verify(
+                stored.relative_path, stored.sha256, stored.size):
+            raise WorkbenchError(ErrorCode.INTEGRITY_ERROR, "无法核验标注所指的文件")
+        try:
+            with Image.open(storage.managed_path(stored.relative_path)) as image:
+                if payload.frame >= getattr(image, "n_frames", 1):
+                    raise WorkbenchError(ErrorCode.INVALID_INPUT, "标注帧号超出图片范围")
+                image.seek(payload.frame)
+                if image.width * image.height > 50_000_000:
+                    raise WorkbenchError(ErrorCode.INVALID_INPUT, "标注帧尺寸过大")
+        except (EOFError, OSError, Image.DecompressionBombError) as exc:
+            raise WorkbenchError(ErrorCode.UNSUPPORTED_FORMAT, "无法读取图片帧号") from exc
     cases.lock_case_writable(
         session, payload.case_id, archived_message="案件已归档，标注只读；如需修改请先取消归档"
     )
     row = models.Annotation(
         case_id=payload.case_id, file_version_id=version.id,
         author=author, kind=payload.kind, body=body, page=payload.page,
+        frame=payload.frame,
         bbox=payload.bbox.model_dump() if payload.bbox is not None else None,
     )
     session.add(row)

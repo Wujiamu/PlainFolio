@@ -9,7 +9,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { describeError } from '../api/client';
-import { evidenceApi } from '../api/endpoints';
+import { evidenceApi, searchApi, sourceRefSegmentId } from '../api/endpoints';
 import { CaseNavBar } from '../components/CaseNavBar';
 import { FactTimelineWorkspace } from '../components/FactTimelineWorkspace';
 import { SourcePreview } from '../components/SourcePreview';
@@ -57,6 +57,25 @@ function CaseGraph({ caseId }: { caseId: string }) {
       nonce: (current?.nonce ?? 0) + 1,
     }));
   }, [ws, workspace]);
+
+  /** 时间线出处：候选写作 seg:<uuid>，已保存事件是裸 UUID；统一按同案片段解析出文件版本与页码。 */
+  const openTimelineSource = useCallback(async (sourceRef: string) => {
+    const segmentId = sourceRefSegmentId(sourceRef);
+    if (!segmentId) return;
+    try {
+      const hit = await searchApi.readSource(caseId, segmentId, 120);
+      const page = (hit.locator as { page?: number }).page;
+      setPreview((current: PreviewTarget | null) => ({
+        versionId: hit.file_version_id,
+        name: hit.display_name || '出处材料',
+        page: typeof page === 'number' ? page : undefined,
+        segmentId,
+        nonce: (current?.nonce ?? 0) + 1,
+      }));
+    } catch (cause) {
+      workspace.setError(describeError(cause) || '出处定位失败，可稍后重试。');
+    }
+  }, [caseId, workspace]);
 
   if (!ws || !rules) {
     if (workspace.loadError) {
@@ -131,6 +150,7 @@ function CaseGraph({ caseId }: { caseId: string }) {
           <FactTimelineWorkspace
             caseId={caseId}
             readOnly={ws.archived}
+            onSelectSourceRef={(ref) => { void openTimelineSource(ref); }}
           />
         ) : null}
       </div>

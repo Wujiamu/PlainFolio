@@ -10,7 +10,7 @@
  * - loadImpact：删除前的影响面（由服务端返回；缺失时不显示伪造数量）；
  * - onArchive：案件级归档/取消归档（P4 走 casesApi）。
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { describeError } from '../api/client';
 import { chartsApi, graphAssistApi } from '../api/endpoints';
@@ -37,9 +37,13 @@ import type { GraphLayerKey, InactiveLayerMode } from './GraphLayerControl';
 import { InspectorPanel } from './InspectorPanel';
 import { SnapshotDrawer } from './SnapshotDrawer';
 import { TableImportDialog } from './TableImportDialog';
-import { buildGraphSvg, downloadPngFile, downloadSvgFile, exportFileName } from './exportSvg';
-import type { GraphExportProjection } from './exportSvg';
+import {
+  buildFundFlowSvg, buildGraphSvg, downloadPngFile, downloadSvgFile, exportFileName,
+  projectCanvasModel,
+} from './exportSvg';
+import type { FundFlowSvgMark, GraphExportProjection } from './exportSvg';
 import { autoLayout } from './layout';
+import { relationKindLabel } from './rules';
 import {
   buildCanvasModel, buildSnapshotCanvasModel, buildSnapshotPayload, graphsActive,
   pendingChangesInGraph,
@@ -66,6 +70,21 @@ function formatExportTime(iso: string): string {
     timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit',
   }).format(date);
+}
+
+/**
+ * 把「隐藏未选图层」折算成服务端可用的关系类型范围，口径与 edgeLayerMatches 一致：
+ * null=不按图层过滤（透明叠放）；[]=隐藏全部。客户端只声明可见层，不筛边。
+ */
+function layerScope(activeLayers: ReadonlySet<GraphLayerKey>, mode: InactiveLayerMode):
+  { relation_kinds: string[] | null; include_disputed: boolean } {
+  if (mode !== 'hide') return { relation_kinds: null, include_disputed: false };
+  const kinds = new Set<string>();
+  if (activeLayers.has('equity_control')) kinds.add('equity_control');
+  if (activeLayers.has('contract')) ['contract', 'debt', 'guarantee'].forEach((k) => kinds.add(k));
+  if (activeLayers.has('fund_flow')) kinds.add('fund_flow');
+  if (activeLayers.has('affiliate_bridge')) ['affiliate', 'agency', 'other'].forEach((k) => kinds.add(k));
+  return { relation_kinds: [...kinds], include_disputed: activeLayers.has('disputed') };
 }
 
 function inferEntityKind(name: string): string {
@@ -161,7 +180,8 @@ export function GraphWorkspace({
   const [archiveError, setArchiveError] = useState('');
   const [sourceId, setSourceId] = useState<string | null>(null);
   const [snapshotOpen, setSnapshotOpen] = useState(false);
-  const [exportOpen, setExportOpen] = useState<{ initialSnapshotId?: string } | null>(null);
+  const [exportOpen, setExportOpen] = useState<
+    { initialSnapshotId?: string; fundCurrency?: string } | null>(null);
   const [auditOpen, setAuditOpen] = useState(false);
   const [auditRefresh, setAuditRefresh] = useState(0);
   const [discoveryOpen, setDiscoveryOpen] = useState(false);
@@ -174,10 +194,17 @@ export function GraphWorkspace({
   const [impactResult, setImpactResult] = useState<MaterialImpactOut | null>(null);
   const [impactLoading, setImpactLoading] = useState(false);
   const [impactError, setImpactError] = useState('');
+  /** 压测请求的作用域与令牌：换图、清除或新请求都会让旧响应失效。 */
+  const impactRequest = useRef<{ token: number; scope: string; controller: AbortController | null }>({
+    token: 0, scope: '', controller: null,
+  });
+  /** 当前图 ID 的实时值：响应回来时用它判断是否仍属于同一作用域。 */
+  const graphIdRef = useRef('');
 
   const activeGraph: RelationGraph | null = ws.graphs.find((graph) =>
     graph.id === graphId && graph.removed_at === null) ?? graphsActive(ws)[0] ?? null;
   const graphKey = activeGraph?.id ?? '';
+  graphIdRef.current = graphKey;
   const model = useMemo(() => (activeGraph
     ? buildCanvasModel(ws, activeGraph.id)
     : { nodes: [], edges: [], groups: [] }), [ws, activeGraph?.id]);
@@ -213,13 +240,29 @@ export function GraphWorkspace({
     return () => window.removeEventListener('keydown', onKey);
   }, [undoRef]);
 
+  /** 让进行中或已完成的压测响应失效，并清空压测展示与进行中标记。 */
+  function resetMaterialImpact() {
+    impactRequest.current.controller?.abort();
+    impactRequest.current = { token: impactRequest.current.token + 1, scope: '', controller: null };
+    setImpactTarget('');
+    setImpactResult(null);
+    setImpactError('');
+    setImpactLoading(false);
+  }
+
   function switchGraph(id: string) {
+    resetMaterialImpact();
     setGraphId(id);
     setSelection(null);
     setPathFrom('');
     setPathTo('');
     setPathActive(false);
   }
+
+  useEffect(() => () => {
+    // 卸载时作废进行中的压测请求，避免迟到响应写到已卸载的组件。
+    impactRequest.current.controller?.abort();
+  }, []);
 
   function openSource(sourceId: string) {
     if (onOpenSource) {
@@ -276,6 +319,16 @@ export function GraphWorkspace({
       && (kindFilter === 'all' || kindFilter === edge.kind)),
   }), [model, credibilityFilter, kindFilter]);
 
+  /**
+   * 对外导出的服务端投影范围：hide 模式带可见关系类型，资金视图再带币种。
+   * 未收窄时返回 undefined，保持与旧请求体一致。
+   */
+  const exportGraphScope = useCallback((fundCurrency?: string) => {
+    const scope = layerScope(activeLayers, inactiveLayerMode);
+    if (fundCurrency) return { ...scope, currency: fundCurrency };
+    return scope.relation_kinds !== null || scope.include_disputed ? scope : undefined;
+  }, [activeLayers, inactiveLayerMode]);
+
   const impactByRelationId = useMemo(() => {
     if (!impactResult) return undefined;
     const map = new Map<string, 'sole' | 'corroborated'>();
@@ -286,26 +339,41 @@ export function GraphWorkspace({
   }, [impactResult]);
 
   async function runMaterialImpact(nextTarget: string) {
+    // 先作废上一个请求；清除与换图都走这条路径，进行中的响应不能再写回。
+    impactRequest.current.controller?.abort();
+    const token = impactRequest.current.token + 1;
+    const scope = activeGraph?.id ?? '';
+    impactRequest.current = { token, scope, controller: null };
     setImpactTarget(nextTarget);
     setImpactError('');
     if (!nextTarget || !caseId) {
       setImpactResult(null);
+      setImpactLoading(false);
       return;
     }
     const [kind, id] = nextTarget.split(':', 2);
+    const controller = new AbortController();
+    impactRequest.current = { token, scope, controller };
+    setImpactResult(null);
     setImpactLoading(true);
+    const mine = () => impactRequest.current.token === token
+      && impactRequest.current.scope === scope
+      && graphIdRef.current === scope
+      && !controller.signal.aborted;
     try {
       const out = await graphAssistApi.materialImpact(caseId, {
         material_id: kind === 'material' ? id : undefined,
         evidence_item_id: kind === 'evidence' ? id : undefined,
         graph_id: activeGraph?.id,
-      });
+      }, controller.signal);
+      if (!mine()) return;
       setImpactResult(out);
     } catch (cause) {
+      if (!mine()) return;
       setImpactError(describeError(cause));
       setImpactResult(null);
     } finally {
-      setImpactLoading(false);
+      if (mine()) setImpactLoading(false);
     }
   }
 
@@ -384,7 +452,10 @@ export function GraphWorkspace({
     signal?: AbortSignal,
   ): Promise<void> {
     if (!activeGraph || !caseId) return;
-    if (settings.profile === 'working') {
+    const fundCurrency = exportOpen?.fundCurrency ?? '';
+    // 只在确有收窄时携带 scope，保持旧请求体不变（服务端 None=不筛）。
+    const graphScope = exportGraphScope(fundCurrency || undefined);
+    if (settings.profile === 'working' && !fundCurrency && !settings.snapshotId) {
       const { svg, width, height } = buildGraphSvg({
         title: activeGraph.title,
         caseTitle: ws.case_title,
@@ -411,6 +482,7 @@ export function GraphWorkspace({
         profile: settings.profile,
         snapshot_id: settings.snapshotId || null,
         excluded_suspected: settings.excludedSuspected,
+        graph_scope: graphScope,
         format,
         waivers: approved,
       }, signal);
@@ -437,45 +509,118 @@ export function GraphWorkspace({
       profile: settings.profile,
       snapshot_id: settings.snapshotId || null,
       excluded_suspected: settings.excludedSuspected,
+      graph_scope: graphScope,
       waivers: approved,
     }, signal);
     if (signal?.aborted) return;
-    const baseModel = selectedSnapshot
+    if (fundCurrency) {
+      // 资金专项：只用服务端在同一批已确认/冻结边上聚合出的币种桶，不在此掺算。
+      const analysis = table.fund_flow;
+      const bucket = analysis?.currencies[fundCurrency] ?? null;
+      if (!bucket) {
+        throw new Error(`服务端未返回 ${fundCurrency} 资金投影，请刷新后重试。`);
+      }
+      const names: Record<string, string> = { ...(analysis?.entity_names ?? {}) };
+      for (const entity of ws.entities) {
+        if (!names[entity.id]) names[entity.id] = entity.name;
+      }
+      const cycleEdgeKeys = new Set<string>();
+      for (const cycle of bucket.cycles) {
+        for (let i = 0; i < cycle.path.length - 1; i += 1) {
+          cycleEdgeKeys.add(`${cycle.path[i]}->${cycle.path[i + 1]}`);
+        }
+      }
+      const suffix = `（${fundCurrency}）`;
+      const rawTitle = table.chart_meta.title || activeGraph.title;
+      // meta.title 已带币种；buildFundFlowSvg 自己会追加「资金流向（币种）」，避免重复。
+      const fundTitle = rawTitle.endsWith(suffix)
+        ? rawTitle.slice(0, -suffix.length) : rawTitle;
+      // 对外标识与逐边标注都取自同一份响应：金额/未标价看服务端桶，方向与待举证看同一批断言。
+      const unpricedIds = new Set(bucket.unpriced_edge_ids);
+      const marks = new Map<string, FundFlowSvgMark>();
+      for (const assertion of table.assertions) {
+        if (assertion.object_type !== 'relation') continue;
+        marks.set(assertion.target_id, {
+          indexes: [],
+          unpriced: unpricedIds.has(assertion.target_id),
+          undirected: !assertion.directed,
+          heldForProof: Boolean(assertion.held_for_proof),
+        });
+      }
+      for (const row of table.rows) {
+        const mark = marks.get(row.target_id);
+        if (mark && !mark.indexes.includes(row.index)) mark.indexes.push(row.index);
+      }
+      // 主体索引同样来自 table.rows；只有实际绘制的实体（entity_balances）才会被标号。
+      const entityIds = new Set(table.assertions
+        .filter((assertion) => assertion.object_type === 'entity')
+        .map((assertion) => assertion.target_id));
+      const entityIndexes = new Map<string, number[]>();
+      for (const row of table.rows) {
+        if (!entityIds.has(row.target_id)) continue;
+        const indexes = entityIndexes.get(row.target_id) ?? [];
+        if (!indexes.includes(row.index)) indexes.push(row.index);
+        entityIndexes.set(row.target_id, indexes);
+      }
+      const { svg, width, height } = buildFundFlowSvg({
+        title: fundTitle,
+        caseTitle: ws.case_title,
+        currency: fundCurrency,
+        bucket,
+        entityNames: names,
+        cycleEdgeKeys,
+        metadata: {
+          profile: settings.profile,
+          version: table.chart_meta.snapshot_version != null
+            ? `快照 v${table.chart_meta.snapshot_version}` : undefined,
+          generatedAt: formatExportTime(table.chart_meta.generated_at),
+          digest: table.chart_meta.digest,
+          notice: table.chart_meta.contains_suspected
+            ? '含待查/待举证项，导出前请人工核对' : undefined,
+          marks,
+          entityIndexes,
+        },
+      });
+      if (format === 'svg') {
+        downloadSvgFile(exportFileName(`${activeGraph.title}-资金流向-${fundCurrency}`, 'svg'), svg);
+      } else {
+        await downloadPngFile(
+          exportFileName(`${activeGraph.title}-资金流向-${fundCurrency}`, 'png'), svg, width, height);
+      }
+      return;
+    }
+    // 工作态：从快照入口来就按选定的冻结内容出具，否则不导出对外图表。
+    if (settings.profile === 'working' && !selectedSnapshot) return;
+    // 布局来自旧工作区或选定冻结快照（缺失时回退），内容一律取服务端同一响应：
+    // 节点标题、边标签/方向/来源与纳入范围都以 table.assertions 为准。
+    const layoutModel = selectedSnapshot
       ? buildSnapshotCanvasModel(selectedSnapshot)
       : buildSnapshotCanvasModel({
         payload: buildSnapshotPayload(ws, activeGraph.id, { excludePending: true }),
       });
-    const heldIds = new Set(
-      table.assertions.filter((item) => item.held_for_proof).map((item) => item.target_id),
-    );
-    const projectedModel = heldIds.size === 0
-      ? baseModel
+    const projectedModel = projectCanvasModel(
+      layoutModel, table.assertions, (kind) => relationKindLabel(rules, kind));
+    // 客户/当庭套对外投影；工作态（从快照入口）不套投影，直接用冻结内容。
+    const projection: GraphExportProjection | undefined = settings.profile === 'working'
+      ? undefined
       : {
-        ...baseModel,
-        edges: baseModel.edges.map((edge) => (
-          heldIds.has(edge.id)
-            ? { ...edge, label: edge.label ? `${edge.label}（待举证主张）` : '待举证主张' }
-            : edge
-        )),
+        profile: settings.profile,
+        includedIds: new Set(table.assertions.map((item) => item.target_id)),
+        references: table.rows.map((row) => ({
+          targetId: row.target_id,
+          index: row.index,
+          label: `${row.evidence_number}${row.location ? ` ${row.location}` : ''}`,
+        })),
+        version: table.chart_meta.snapshot_version != null
+          ? `快照 v${table.chart_meta.snapshot_version}`
+          : undefined,
+        notice: [
+          table.chart_meta.contains_suspected ? '含待查/待举证项，导出前请人工核对' : null,
+          settings.profile === 'court'
+            ? '当庭呈递版 · 仅含已确认内容与正式引用'
+            : '客户沟通版 · 已过滤内部备注与未确认项',
+        ].filter(Boolean).join(' · '),
       };
-    const projection: GraphExportProjection = {
-      profile: settings.profile,
-      includedIds: new Set(table.assertions.map((item) => item.target_id)),
-      references: table.rows.map((row) => ({
-        targetId: row.target_id,
-        index: row.index,
-        label: `${row.evidence_number}${row.location ? ` ${row.location}` : ''}`,
-      })),
-      version: table.chart_meta.snapshot_version != null
-        ? `快照 v${table.chart_meta.snapshot_version}`
-        : undefined,
-      notice: [
-        table.chart_meta.contains_suspected ? '含待查/待举证项，导出前请人工核对' : null,
-        settings.profile === 'court'
-          ? '当庭呈递版 · 仅含已确认内容与正式引用'
-          : '客户沟通版 · 已过滤内部备注与未确认项',
-      ].filter(Boolean).join(' · '),
-    };
     const { svg, width, height } = buildGraphSvg({
       title: table.chart_meta.title || activeGraph.title,
       caseTitle: ws.case_title,
@@ -908,7 +1053,9 @@ export function GraphWorkspace({
                   setViewMode('canvas');
                   setSelection({ type: 'relation', id: relationId });
                 }}
-                onOpenExportDialog={caseId ? () => setExportOpen({}) : undefined}
+                onOpenExportDialog={caseId
+                  ? (currency) => setExportOpen({ fundCurrency: currency })
+                  : undefined}
                 onLocalError={onLocalError}
               />
             ) : (
@@ -1051,7 +1198,8 @@ export function GraphWorkspace({
       ) : null}
       {exportOpen && caseId && activeGraph ? (
         <ChartExportDialog
-          title={`「${activeGraph.title}」`}
+          title={`「${activeGraph.title}」${exportOpen.fundCurrency
+            ? ` · 资金流向（${exportOpen.fundCurrency}）` : ''}`}
           snapshots={graphSnapshots.map((item) => ({
             id: item.id, label: `v${item.version_no} · ${item.stage_label}`,
           }))}
@@ -1066,6 +1214,7 @@ export function GraphWorkspace({
             profile: settings.profile,
             snapshot_id: settings.snapshotId || null,
             excluded_suspected: settings.excludedSuspected,
+            graph_scope: exportGraphScope(exportOpen.fundCurrency || undefined),
           }, signal)}
           download={handleDownloadTriState}
         />

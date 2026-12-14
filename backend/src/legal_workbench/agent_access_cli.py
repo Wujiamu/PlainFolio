@@ -16,6 +16,7 @@ import sys
 import uuid
 
 from . import agent_access
+from .errors import WorkbenchError
 
 COMMANDS: tuple[str, ...] = ("agent-status", "agent-grant", "agent-revoke", "agent-lock",
                              "agent-allow-all")
@@ -40,13 +41,17 @@ def _case_id(raw: str) -> uuid.UUID | None:
 
 
 def status() -> int:
-    policy = agent_access.load_access_policy()
+    try:
+        policy = agent_access.load_access_policy()
+    except WorkbenchError as exc:
+        print(exc.message, file=sys.stderr)
+        return 2
     print(f"策略文件：{agent_access.policy_file_path()}")
     if policy.source == agent_access.SOURCE_DEFAULT_DENY:
         print("（策略文件不存在：按默认锁死处理）")
     for line in agent_access.describe_policy(policy):
         print(line)
-    return 0
+    return 2 if policy.source == agent_access.SOURCE_INVALID_CONFIG else 0
 
 
 def grant(argv: Sequence[str]) -> int:

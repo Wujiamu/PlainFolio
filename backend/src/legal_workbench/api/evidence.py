@@ -22,9 +22,10 @@ from ..schemas import (
     AddMatrixPropositionInput, EvidenceAcceptAllInput, EvidenceBindingRevisionInput,
     EvidenceCatalogOut, EvidenceChangeIdInput, EvidenceGroupRevisionInput,
     EvidenceItemRevisionInput, EvidenceMatrixOutput, ImportDraftRow,
-    ImportEvidenceCatalogInput, ImportPreviewOutput, MoveEvidenceItemInput,
-    RemoveEvidenceBindingInput, RemoveMatrixCellInput, ReorderEvidenceGroupsInput,
-    UpdateEvidenceGroupInput, UpdateEvidenceItemInput, UpsertMatrixCellInput,
+    ImportEvidenceCatalogInput, ImportPreviewOutput, MatrixProposalIdInput,
+    MoveEvidenceItemInput, RemoveEvidenceBindingInput, RemoveMatrixCellInput,
+    ReorderEvidenceGroupsInput, UpdateEvidenceGroupInput, UpdateEvidenceItemInput,
+    UpsertMatrixCellInput,
 )
 from ..storage import Storage
 from .deps import Guarded, get_db, get_storage, require_module
@@ -313,3 +314,36 @@ def remove_matrix_cell(
     _check_case(case_id, payload)
     _same(("路径单元格", uuid_of(cell_id, "cell_id")), ("请求单元格", payload.cell_id))
     return evidence_matrix.remove_cell(session, payload)
+
+
+# --- Agent 矩阵提案：提出（agent）与人工接受/驳回（0014） --------------------
+# 网页提出入口不对外开放（人工直接写正式矩阵）；此处只提供接受/驳回。
+
+@router.post("/evidence-matrix/proposals/{proposal_id}/accept",
+             response_model=EvidenceMatrixOutput)
+def accept_matrix_proposal(
+    case_id: str,
+    proposal_id: str,
+    payload: MatrixProposalIdInput,
+    session: Session = Depends(get_db),
+) -> EvidenceMatrixOutput:
+    _check_case(case_id, payload)
+    _same(("路径提案", uuid_of(proposal_id, "proposal_id")),
+          ("请求提案", payload.proposal_id))
+    return evidence_matrix.accept_proposal(session, payload.case_id, payload.proposal_id,
+                                           actor=ACTOR)
+
+
+@router.post("/evidence-matrix/proposals/{proposal_id}/reject",
+             response_model=EvidenceMatrixOutput)
+def reject_matrix_proposal(
+    case_id: str,
+    proposal_id: str,
+    payload: MatrixProposalIdInput,
+    session: Session = Depends(get_db),
+) -> EvidenceMatrixOutput:
+    _check_case(case_id, payload)
+    _same(("路径提案", uuid_of(proposal_id, "proposal_id")),
+          ("请求提案", payload.proposal_id))
+    return evidence_matrix.reject_proposal(session, payload.case_id, payload.proposal_id,
+                                           actor=ACTOR)

@@ -119,6 +119,12 @@ class Deadline(Contract):
     due: date
     kind: Literal["external", "internal"]
     completed: bool = False
+    # 进度节点自动生成的期限用稳定节点 ID 关联（与标题解耦，避免同名覆盖）。
+    # 手工登记的期限该字段为空；升级前无来源标记的旧期限同样保持为空，不被自动同步覆盖。
+    node_id: UUID | None = None
+    # 节点被删除或日期被清空时条目转为 hidden（关联保留，恢复/撤回可还原）；
+    # 对外列表与首页时间轴只展示未隐藏的条目。
+    hidden: bool = False
 
     @field_validator("title")
     @classmethod
@@ -582,6 +588,7 @@ class GetAnalysisVersionInput(GetAnalysisInput):
 class GetAnalysisVersionOutput(Contract):
     analysis_id: UUID
     version_id: UUID
+    revision: int = Field(ge=0)
     title: str
     content: str
     statement_kind: StatementKind
@@ -636,9 +643,19 @@ class AnnotationBBox(Contract):
 class CreateAnnotationInput(CaseInput):
     file_version_id: UUID
     page: int | None = Field(default=None, ge=1, le=2147483647)
+    # 多帧图片（TIFF/BMP/GIF）的框选归属；与 page 互斥，仅随 bbox 一起出现。
+    frame: int | None = Field(default=None, ge=0)
     kind: Literal["transcription", "interpretation"]
     body: str = Field(min_length=1, max_length=20000)
     bbox: AnnotationBBox | None = None
+
+    @model_validator(mode="after")
+    def _page_and_frame_are_exclusive(self) -> "CreateAnnotationInput":
+        if self.page is not None and self.frame is not None:
+            raise ValueError("页码与图片帧号不能同时指定")
+        if self.frame is not None and self.bbox is None:
+            raise ValueError("图片帧号只在框选标注中有意义")
+        return self
 
 
 class ReviewAnnotationInput(CaseInput):
@@ -799,6 +816,7 @@ class InsertFragmentInput(CaseInput):
     parent_id: UUID | None = None
     fragment_key: str = Field(min_length=1)
     before_node_id: UUID | None = None
+    request_key: str | None = Field(default=None, min_length=1, max_length=200)
 
 
 class NodeRevisionInput(CaseInput):
@@ -1678,6 +1696,16 @@ CLAIM_MAX_CENTS = 2**53 - 1
 # 改变含义。金额只接受真正的 int（且拒绝 bool），与数据库 CHECK 的上限一致。
 StrictCents = Annotated[int, Field(strict=True, ge=0, le=CLAIM_MAX_CENTS)]
 
+# 基点（0..10000）同样严格整数：拒绝 bool/float，避免 true→1 或 70.5→70。
+StrictBps = Annotated[int, Field(strict=True, ge=0, le=10000)]
+
+# 事实事件金额沿用既有业务口径：允许负数（如冲抵/退款），但同样只收真正的
+# int，并在两个方向上都不超出 JS 安全整数。历史合法负值不会被收紧。
+StrictSignedCents = Annotated[int, Field(strict=True, ge=-CLAIM_MAX_CENTS, le=CLAIM_MAX_CENTS)]
+
+# 修订号：true 不能被当成 1 参与 CAS。
+StrictRevision = Annotated[int, Field(strict=True, ge=0)]
+
 
 class ClaimGroupOut(Contract):
     id: UUID
@@ -2225,7 +2253,7 @@ class SaveRateCategoryInput(Contract):
     code: str = Field(min_length=1, max_length=64)
     label: str = Field(min_length=1, max_length=120)
     currency: str = Field(default="CNY", min_length=1, max_length=12)
-    hourly_rate_cents: int = Field(ge=0)
+    hourly_rate_cents: StrictCents
     position: int = Field(default=0, ge=0)
     is_default: bool = False
 
@@ -2295,7 +2323,7 @@ class CreateFactEventInput(CaseInput):
     occurred_on: date
     title: str = Field(min_length=1, max_length=200)
     summary: str | None = Field(default=None, max_length=4000)
-    amount_cents: int | None = None
+    amount_cents: StrictSignedCents | None = None
     currency: str | None = Field(default=None, max_length=12)
     material_id: UUID | None = None
     source_ref: str | None = Field(default=None, max_length=200)
@@ -2308,7 +2336,7 @@ class UpdateFactEventInput(CaseInput):
     occurred_on: date | None = None
     title: str | None = Field(default=None, min_length=1, max_length=200)
     summary: str | None = Field(default=None, max_length=4000)
-    amount_cents: int | None = None
+    amount_cents: StrictSignedCents | None = None
     currency: str | None = Field(default=None, max_length=12)
     review_state: EvidenceReviewState | None = None
 
@@ -2356,6 +2384,51 @@ class EvidenceMatrixOutput(Contract):
     blank_proposition_ids: list[UUID]
     isolated_proposition_ids: list[UUID]
     rebutted_proposition_ids: list[UUID]
+    # Agent 提案：只有承办人接受后才进入上面的正式数据与统计（0014）。
+    pending_proposals: list["MatrixProposalOut"] = Field(default_factory=list)
+    pending_count: int = Field(default=0, ge=0)
+
+
+class MatrixProposalOut(Contract):
+    id: UUID
+    case_id: UUID
+    kind: Literal["proposition", "cell"]
+    status: Literal["pending", "accepted", "rejected"]
+    payload: dict[str, Any]
+    target_proposition_id: UUID | None
+    target_cell_id: UUID | None
+    expected_revision: int | None
+    target_snapshot: dict[str, Any] | None
+    actor: Literal["human", "agent"]
+    entry: str
+    reviewed_at: UtcDatetime | None
+    reviewed_by: str | None
+    created_at: UtcDatetime
+
+
+class ProposeMatrixPropositionInput(CaseInput):
+    title: str = Field(min_length=1, max_length=200)
+    category: str | None = Field(default=None, max_length=80)
+    position: int | None = Field(default=None, ge=0)
+
+
+class ProposeMatrixCellInput(CaseInput):
+    proposition_id: UUID
+    evidence_item_id: UUID | None = None
+    material_id: UUID | None = None
+    strength: FactMatrixStrength
+    note: str | None = Field(default=None, max_length=2000)
+    source_ref: str | None = Field(default=None, max_length=200)
+    expected_revision: int | None = Field(default=None, ge=0)
+    clear_note: bool = False
+    clear_source: bool = False
+
+
+class MatrixProposalIdInput(CaseInput):
+    proposal_id: UUID
+
+
+EvidenceMatrixOutput.model_rebuild()
 
 
 class AddMatrixPropositionInput(CaseInput):
@@ -2474,9 +2547,21 @@ class ClaimExposureOutput(Contract):
 class SaveClaimScenarioInput(CaseInput):
     scenario_kind: ScenarioKind
     currency: str = Field(default="CNY", min_length=1, max_length=12)
-    recovery_rate_bps: int = Field(ge=0, le=10000)
-    litigation_cost_cents: int = Field(default=0, ge=0)
+    # 基点同样是整数：严格拒绝 true→1、70.5→70 这类静默改写，保持 0..10000。
+    recovery_rate_bps: StrictBps
+    litigation_cost_cents: StrictCents = 0
     note: str | None = Field(default=None, max_length=2000)
+    # 创建/更新合同：两者都省略＝首建（同案同币种同档位已存在则 409）；
+    # 两者都提供＝按 id + revision 更新（id/case/币种/档位/revision 必须匹配）。
+    scenario_id: UUID | None = None
+    # 修订号只接受真正的整数：true 不能被当成 1 参与 CAS。
+    expected_revision: StrictRevision | None = None
+
+    @model_validator(mode="after")
+    def create_or_update(self):
+        if (self.scenario_id is None) != (self.expected_revision is None):
+            raise ValueError("scenario_id 与 expected_revision 必须同时提供或同时省略")
+        return self
 
 
 class RemoveClaimScenarioInput(CaseInput):
@@ -2487,6 +2572,7 @@ class RemoveClaimScenarioInput(CaseInput):
 # --- 框选摘录、阅卷覆盖度底稿与左右分屏核对台（0012） ------------------------
 
 CoverageReadScope = Literal["full", "partial", "unread", "parse_error"]
+CoverageVersionKind = Literal["original", "working"]
 ReviewAnchorKind = Literal["number", "date", "entity", "identifier", "legal_relation"]
 ReviewLinkOrigin = Literal["program", "agent", "human"]
 
@@ -2505,6 +2591,7 @@ class CoverageItemOut(Contract):
     material_id: UUID
     material_title: str
     file_version_id: UUID | None
+    file_version_kind: CoverageVersionKind | None = None
     read_scope: CoverageReadScope
     pages_read: list[int]
     total_pages: int | None
@@ -2532,6 +2619,8 @@ class DocReviewLinkOut(Contract):
     id: UUID
     case_id: UUID
     analysis_id: UUID | None
+    analysis_version_id: UUID | None = None
+    document_sha256: str | None = None
     anchor_text: str
     anchor_kind: ReviewAnchorKind
     char_start: int = Field(ge=0)
@@ -2550,6 +2639,8 @@ class DocReviewLinkOut(Contract):
 
 class ListReviewLinksQuery(CaseInput):
     analysis_id: UUID | None = None
+    analysis_version_id: UUID | None = None
+    document_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class ReviewWorkbenchOutput(Contract):
@@ -2561,11 +2652,14 @@ class ReviewWorkbenchOutput(Contract):
 
 class ScanReviewDocumentInput(CaseInput):
     analysis_id: UUID | None = None
+    analysis_version_id: UUID | None = None
     document_text: str | None = Field(default=None, max_length=200000)
 
 
 class CreateReviewLinkInput(CaseInput):
     analysis_id: UUID | None = None
+    analysis_version_id: UUID | None = None
+    document_text: str | None = Field(default=None, max_length=200000)
     anchor_text: str = Field(min_length=1, max_length=500)
     anchor_kind: ReviewAnchorKind
     char_start: int = Field(ge=0)

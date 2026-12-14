@@ -88,7 +88,19 @@ def scan_source(source: Path, base_root: Path) -> list[tuple[str, Path | None, s
     if source.is_file():
         return [(source.relative_to(base_root).as_posix(), source, None)]
     entries: list[tuple[str, Path | None, str | None]] = []
-    for current, dirs, files in os.walk(source, followlinks=False):
+
+    def _on_error(error: OSError) -> None:
+        """Abort the scan instead of silently dropping an unreadable directory."""
+        failed = getattr(error, "filename", None)
+        path = Path(failed) if failed else source
+        try:
+            relative = path.relative_to(base_root).as_posix()
+        except ValueError:
+            relative = str(path)
+        raise WorkbenchError(ErrorCode.INVALID_PATH, "无法读取目录，导入批次未建立",
+                             {"relative_source": relative, "path": relative}) from error
+
+    for current, dirs, files in os.walk(source, followlinks=False, onerror=_on_error):
         skipped_dirs = [d for d in dirs if _is_junk(d) or is_link_or_junction(Path(current) / d)]
         dirs[:] = sorted(d for d in dirs if d not in skipped_dirs)
         for name in sorted(skipped_dirs):
@@ -162,13 +174,16 @@ def create_intake(
         return existing
 
     source, root = resolve_source(source_path, settings)
+    # Scan before taking the write lock or inserting the intake row: an
+    # unreadable subdirectory must abort the request without leaving a
+    # half-built batch behind.  The scan itself is read-only.
+    entries = scan_source(source, root)
     # 目录扫描可能很慢，先做只读预检；真正写批次/子表前拿案件行共享锁并复核归档状态。
     # 这里用 FOR SHARE：子表插入的隐式外键 KEY SHARE 与它相容，与归档的 FOR UPDATE 互斥。
     cases.lock_case_for_import(session, case_id)
     intake_id = _claim_intake(session, case_id, request_key, source_label, str(root))
     if isinstance(intake_id, IntakeCreated):
         return intake_id
-    entries = scan_source(source, root)
     for relative, path, skip_reason in entries:
         item = models.IntakeItem(
             id=uuid.uuid4(), case_id=case_id, intake_id=intake_id,
@@ -299,12 +314,29 @@ def process_import_job(
                 failed += 1
                 continue
             try:
-                if item.status in ("pending", "copying"):
+                obj = None
+                if item.stored_object_id is not None:
+                    # A published item can be requeued after an association
+                    # failure.  Browser uploads have source_root=None, so staging
+                    # again would call Path(None); instead reuse and verify the
+                    # object already recorded for this item and finish the link.
+                    obj = session.get(models.StoredObject, item.stored_object_id)
+                    if obj is None or obj.case_id != case_id:
+                        raise WorkbenchError(ErrorCode.NOT_FOUND, "发布记录缺失",
+                                             {"intake_item_id": str(item.id)})
+                    if not storage.verify(obj.relative_path, obj.sha256, obj.size):
+                        raise WorkbenchError(ErrorCode.INTEGRITY_ERROR, "既有同内容对象校验失败",
+                                             {"stored_object_id": str(obj.id)})
+                if item.status in ("pending", "copying") and obj is None:
                     begin_write(session)
                     item.status = "copying"
                     session.commit()
                     if fault_inject:
                         fault_inject("copying")
+                    if source_root is None:
+                        raise WorkbenchError(ErrorCode.INVALID_PATH,
+                                             "浏览器上传条目缺少已发布对象，无法重试",
+                                             {"intake_item_id": str(item.id)})
                     source = Path(source_root) / item.relative_source
                     staged = storage.stage_path(source, original_name=source.name)
                     published_paths: list[str] = []
@@ -319,12 +351,9 @@ def process_import_job(
                         raise
                     if fault_inject:
                         fault_inject("published")
-                else:  # published but association incomplete
-                    obj = session.get(models.StoredObject, item.stored_object_id) \
-                        if item.stored_object_id else None
-                    if obj is None or obj.case_id != case_id:
-                        raise WorkbenchError(ErrorCode.NOT_FOUND, "发布记录缺失",
-                                             {"intake_item_id": str(item.id)})
+                elif obj is None:  # published but association incomplete
+                    raise WorkbenchError(ErrorCode.NOT_FOUND, "发布记录缺失",
+                                         {"intake_item_id": str(item.id)})
                 _associate_material(session, item, case_id, obj, item.relative_source)
                 if fault_inject:
                     fault_inject("associated")
@@ -335,6 +364,8 @@ def process_import_job(
                 ready += 1
             except WorkbenchError as exc:
                 session.rollback()
+                if exc.code == ErrorCode.MAINTENANCE:
+                    raise
                 item = session.get(models.IntakeItem, item.id)
                 _mark_item(session, item, "failed", exc.code.value, exc.message)
                 failed += 1

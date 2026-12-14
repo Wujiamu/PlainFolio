@@ -19,6 +19,7 @@ from legal_workbench.schemas import (
     AddToGraphInput,
     CreateGraphInput,
     EvidenceBindingRevisionInput,
+    RelationAttrs,
     SourceRefInput,
 )
 from legal_workbench.textnorm import normalize_with_map
@@ -733,3 +734,110 @@ def test_topology_audit_endpoint_detects_fund_without_basis_and_isolated_entity(
     codes = {f["code"] for f in res.json()["findings"]}
     assert "fund_without_basis" in codes
     assert "isolated_entity" in codes
+
+
+def test_topology_audit_forwards_relation_currency_to_the_threshold(db):
+    """The adapter must pass each relation's currency so the CNY threshold is
+    only applied to CNY flows (regression: USD was summed into the CNY total)."""
+    from .graph_factories import build_graph_case
+
+    case = build_graph_case(db)
+    case_id = case["case_id"]
+    graph_id = graph.create_graph(
+        db, CreateGraphInput(case_id=case_id, title="主图"), actor="human", entry="local-web"
+    ).graphs[0].id
+
+    def add_entity(name):
+        ws = graph.add_entity(
+            db, AddEntityInput(case_id=case_id, name=name, kind="org", graph_id=graph_id),
+            actor="human", entry="local-web",
+        )
+        return [e.id for e in ws.entities if e.name == name][0]
+
+    a_id, b_id = add_entity("付款方甲"), add_entity("收款方乙")
+    c_id, d_id = add_entity("付款方丙"), add_entity("收款方丁")
+
+    # CNY 200,000 (20,000,000 cents) is above the CNY 100,000 threshold.
+    graph.add_relation(
+        db,
+        AddGraphRelationInput(
+            case_id=case_id, from_entity_id=a_id, to_entity_id=b_id,
+            kind="fund_flow", label="人民币转账", credibility="suspected",
+            attrs=RelationAttrs(amount_cents=20_000_000, currency="CNY"),
+            graph_id=graph_id,
+        ),
+        actor="human", entry="local-web",
+    )
+    # The same minor-unit amount in USD must not be measured by the CNY threshold.
+    graph.add_relation(
+        db,
+        AddGraphRelationInput(
+            case_id=case_id, from_entity_id=c_id, to_entity_id=d_id,
+            kind="fund_flow", label="美元转账", credibility="suspected",
+            attrs=RelationAttrs(amount_cents=20_000_000, currency="USD"),
+            graph_id=graph_id,
+        ),
+        actor="human", entry="local-web",
+    )
+    db.rollback()
+
+    output = graph_assist.audit_structural_holes(db, case_id, graph_id=graph_id)
+    funds = [f for f in output.findings if f.code == "fund_without_basis"]
+    assert len(funds) == 1
+    assert set(funds[0].entity_ids) == {str(a_id), str(b_id)}
+
+
+def test_topology_audit_contract_amounts_use_relation_currency(db):
+    """Contract/debt findings must label amounts with the relation's currency:
+    CNY as 元, a known foreign currency as its ISO code, and an unlabelled
+    amount explicitly as 未标币种 (regression: everything was shown as 元)."""
+    from .graph_factories import build_graph_case
+
+    case = build_graph_case(db)
+    case_id = case["case_id"]
+    graph_id = graph.create_graph(
+        db, CreateGraphInput(case_id=case_id, title="主图"), actor="human", entry="local-web"
+    ).graphs[0].id
+
+    def add_entity(name):
+        ws = graph.add_entity(
+            db, AddEntityInput(case_id=case_id, name=name, kind="org", graph_id=graph_id),
+            actor="human", entry="local-web",
+        )
+        return [e.id for e in ws.entities if e.name == name][0]
+
+    def add_contract(from_id, to_id, label, attrs):
+        graph.add_relation(
+            db,
+            AddGraphRelationInput(
+                case_id=case_id, from_entity_id=from_id, to_entity_id=to_id,
+                kind="contract", label=label, credibility="suspected",
+                attrs=attrs, graph_id=graph_id,
+            ),
+            actor="human", entry="local-web",
+        )
+
+    cny_from, cny_to = add_entity("人民币甲方"), add_entity("人民币乙方")
+    usd_from, usd_to = add_entity("USD甲方"), add_entity("USD乙方")
+    unknown_from, unknown_to = add_entity("未标甲方"), add_entity("未标乙方")
+
+    add_contract(cny_from, cny_to, "人民币合同",
+                 RelationAttrs(amount_cents=1_234_567, currency="CNY"))
+    add_contract(usd_from, usd_to, "美元合同",
+                 RelationAttrs(amount_cents=1_234_567, currency="USD"))
+    add_contract(unknown_from, unknown_to, "未标币种合同",
+                 RelationAttrs(amount_cents=1_234_567))
+    db.rollback()
+
+    output = graph_assist.audit_structural_holes(db, case_id, graph_id=graph_id)
+    details = {
+        frozenset(f.entity_ids): f.detail
+        for f in output.findings
+        if f.code == "contract_without_performance"
+    }
+    cny = details[frozenset({str(cny_from), str(cny_to)})]
+    usd = details[frozenset({str(usd_from), str(usd_to)})]
+    unknown = details[frozenset({str(unknown_from), str(unknown_to)})]
+    assert "12,345.67 元" in cny
+    assert "12,345.67 USD" in usd and " 元" not in usd
+    assert "12,345.67（未标币种）" in unknown and " 元" not in unknown

@@ -6,6 +6,21 @@ import type { FileVersionDiffOutput, FileVersionSummary } from '../api/endpoints
 import { Button, EmptyState, ErrorState, LoadingState } from '../ui/primitives';
 import { palette, radius, spacing } from '../ui/tokens';
 
+type DiffSide = FileVersionDiffOutput['left'];
+
+/**
+ * Parse-run statuses that mean the stored segments are the version's text.
+ * `extracted`/`ocr_done` are the per-unit equivalents; keeping them here makes
+ * the dialog tolerant of the unit-level status while the API reports run status.
+ */
+const TEXT_STATUSES = new Set(['complete', 'partial', 'extracted', 'ocr_done']);
+/** Statuses where text exists but extraction did not finish cleanly. */
+const INCOMPLETE_STATUSES = new Set(['partial']);
+
+function hasComparableText(side: DiffSide): boolean {
+  return side.segment_count > 0 && TEXT_STATUSES.has(side.parse_status);
+}
+
 export function MaterialVersionDiffDialog({
   caseId,
   materialId,
@@ -24,7 +39,14 @@ export function MaterialVersionDiffDialog({
   const [onlyChanged, setOnlyChanged] = useState(true);
   const [diff, setDiff] = useState<FileVersionDiffOutput | null>(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [versionsError, setVersionsError] = useState<string | null>(null);
+  const [diffError, setDiffError] = useState<string | null>(null);
+  const [versionsToken, setVersionsToken] = useState(0);
+  const [diffToken, setDiffToken] = useState(0);
+  // Every diff request gets a sequence number.  Manual retries and automatic
+  // pair changes share this counter, so a late response from an older attempt
+  // can never write the current pair's body, summary or counts.
+  const diffSequence = useRef(0);
 
   useEffect(() => {
     const el = dialogRef.current;
@@ -40,9 +62,21 @@ export function MaterialVersionDiffDialog({
     }
   }, []);
 
+  // Switching material (or case) destroys the previous comparison and its
+  // selection before the new version list arrives.
+  useEffect(() => {
+    setVersions([]);
+    setLeftId('');
+    setRightId('');
+    setDiff(null);
+    setLoading(false);
+    setVersionsError(null);
+    setDiffError(null);
+  }, [caseId, materialId]);
+
   useEffect(() => {
     const controller = new AbortController();
-    setError(null);
+    setVersionsError(null);
     materialsApi.fileVersions(caseId, undefined, controller.signal)
       .then((out) => {
         if (controller.signal.aborted) return;
@@ -62,33 +96,67 @@ export function MaterialVersionDiffDialog({
         }
       })
       .catch((cause: unknown) => {
-        if (!controller.signal.aborted) setError(describeError(cause));
+        if (!controller.signal.aborted) setVersionsError(describeError(cause));
       });
     return () => controller.abort();
-  }, [caseId, materialId, currentVersionId]);
-
-  const runDiff = useCallback(async (l: string, r: string, signal?: AbortSignal) => {
-    if (!l || !r) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const out = await materialsApi.diffVersions(caseId, l, r, signal);
-      if (!signal?.aborted) setDiff(out);
-    } catch (cause: unknown) {
-      if (!signal?.aborted) setError(describeError(cause));
-    } finally {
-      if (!signal?.aborted) setLoading(false);
-    }
-  }, [caseId]);
+  }, [caseId, materialId, currentVersionId, versionsToken]);
 
   useEffect(() => {
-    if (!leftId || !rightId) return;
+    if (!leftId || !rightId) {
+      setDiff(null);
+      setDiffError(null);
+      setLoading(false);
+      return;
+    }
+    const sequence = ++diffSequence.current;
     const controller = new AbortController();
-    void runDiff(leftId, rightId, controller.signal);
+    // Never leave the previous pair on screen while the new pair loads.
+    setDiff(null);
+    setDiffError(null);
+    setLoading(true);
+    materialsApi.diffVersions(caseId, leftId, rightId, controller.signal)
+      .then((out) => {
+        if (diffSequence.current === sequence) setDiff(out);
+      })
+      .catch((cause: unknown) => {
+        if (diffSequence.current === sequence && !controller.signal.aborted) {
+          setDiffError(describeError(cause));
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted && diffSequence.current === sequence) setLoading(false);
+      });
     return () => controller.abort();
-  }, [leftId, rightId, runDiff]);
+  }, [caseId, leftId, rightId, diffToken]);
 
-  const visibleBlocks = (diff?.blocks ?? []).filter((b) => (onlyChanged ? b.op !== 'equal' : true));
+  const chooseLeft = useCallback((value: string) => {
+    setDiff(null);
+    setDiffError(null);
+    setLeftId(value);
+  }, []);
+
+  const chooseRight = useCallback((value: string) => {
+    setDiff(null);
+    setDiffError(null);
+    setRightId(value);
+  }, []);
+
+  const comparable = diff !== null
+    && hasComparableText(diff.left)
+    && hasComparableText(diff.right);
+  const incomplete = diff !== null
+    && comparable
+    && (INCOMPLETE_STATUSES.has(diff.left.parse_status)
+      || INCOMPLETE_STATUSES.has(diff.right.parse_status));
+  const visibleBlocks = diff && comparable
+    ? diff.blocks.filter((b) => (onlyChanged ? b.op !== 'equal' : true))
+    : [];
+  const missingSides = diff
+    ? [
+        hasComparableText(diff.left) ? null : '基准版',
+        hasComparableText(diff.right) ? null : '对照版',
+      ].filter((side): side is string => side !== null)
+    : [];
 
   return (
     <dialog
@@ -106,7 +174,7 @@ export function MaterialVersionDiffDialog({
       <div style={{ display: 'flex', gap: spacing.sm, flexWrap: 'wrap', alignItems: 'center', marginBottom: spacing.md }}>
         <label style={{ fontSize: 13 }}>
           基准版：
-          <select aria-label="基准版本" value={leftId} onChange={(e) => setLeftId(e.target.value)} style={{ marginLeft: 4 }}>
+          <select aria-label="基准版本" value={leftId} onChange={(e) => chooseLeft(e.target.value)} style={{ marginLeft: 4 }}>
             {versions.map((v) => (
               <option key={v.file_version_id} value={v.file_version_id}>
                 {v.material_name}（{v.kind === 'original' ? '原件' : '工作版'} · {v.file_version_id.slice(0, 8)}）
@@ -116,7 +184,7 @@ export function MaterialVersionDiffDialog({
         </label>
         <label style={{ fontSize: 13 }}>
           对照版：
-          <select aria-label="对照版本" value={rightId} onChange={(e) => setRightId(e.target.value)} style={{ marginLeft: 4 }}>
+          <select aria-label="对照版本" value={rightId} onChange={(e) => chooseRight(e.target.value)} style={{ marginLeft: 4 }}>
             {versions.map((v) => (
               <option key={v.file_version_id} value={v.file_version_id}>
                 {v.material_name}（{v.kind === 'original' ? '原件' : '工作版'} · {v.file_version_id.slice(0, 8)}）
@@ -134,16 +202,33 @@ export function MaterialVersionDiffDialog({
         </label>
       </div>
 
-      {diff ? (
+      {versionsError ? (
+        <ErrorState message={versionsError} onRetry={() => setVersionsToken((token) => token + 1)} />
+      ) : null}
+      {diffError ? (
+        <ErrorState message={diffError} onRetry={() => setDiffToken((token) => token + 1)} />
+      ) : null}
+      {loading ? <LoadingState label="正在对比提取文本…" /> : null}
+
+      {!loading && diff && comparable ? (
         <p style={{ fontSize: 12, color: palette.textMuted, margin: `0 0 ${spacing.sm}px` }}>
           变更块 {diff.summary.changed_blocks} 处 · 新增 {diff.summary.added_lines} 行 · 删除 {diff.summary.deleted_lines} 行 · 相同 {diff.summary.equal_lines} 行
         </p>
       ) : null}
+      {!loading && diff && incomplete ? (
+        <p role="status" style={{ fontSize: 12, color: palette.textMuted, margin: `0 0 ${spacing.sm}px` }}>
+          至少一个版本仅完成部分解析，对比结果可能不完整。
+        </p>
+      ) : null}
 
-      {error ? <ErrorState message={error} onRetry={() => void runDiff(leftId, rightId)} /> : null}
-      {loading ? <LoadingState label="正在对比提取文本…" /> : null}
+      {!loading && diff && !comparable ? (
+        <EmptyState
+          title="无可比较文本"
+          detail={`${missingSides.join('、')}没有可提取文本（未解析完成或解析失败），请先完成解析或选择其他版本。`}
+        />
+      ) : null}
 
-      {!loading && diff && visibleBlocks.length === 0 ? (
+      {!loading && diff && comparable && visibleBlocks.length === 0 ? (
         <EmptyState title="两版本文本完全一致" detail="可取消勾选「仅看变更块」查看全文。" />
       ) : null}
 

@@ -12,6 +12,21 @@ import { COVERAGE_STATUSES } from '../components/CoverageMatrix';
 
 type AuditTabKey = 'coverage' | 'orphans' | 'bridges' | 'topology';
 
+/** 与「案例+图」作用域绑定的异步结果：scopeKey 不匹配时一律按未加载处理。 */
+interface AuditResultState {
+  scopeKey: string;
+  data: GraphAuditOut | null;
+  loading: boolean;
+  error: string;
+}
+
+interface TopologyResultState {
+  scopeKey: string;
+  data: TopologyAuditOut | null;
+  loading: boolean;
+  error: string;
+}
+
 const TOPOLOGY_SEVERITY_LABEL: Record<'high' | 'medium' | 'info', string> = {
   high: '高风险',
   medium: '中风险',
@@ -56,6 +71,7 @@ export interface GraphAuditDrawerProps {
 }
 
 export function GraphAuditDrawer(props: GraphAuditDrawerProps) {
+  // 关闭即卸载、换图即重挂载：审计/体检的结果与 busy 随实例销毁，天然按 open 与 graphId 隔离。
   if (!props.open) return null;
   return <GraphAuditDrawerInner key={`${props.caseId}:${props.graphId}`} {...props} />;
 }
@@ -77,8 +93,12 @@ function GraphAuditDrawerInner({
   const dialogRef = useRef<HTMLDialogElement>(null);
   const mountedRef = useRef(true);
   const scopeKey = `${caseId}:${graphId}`;
-  const activeScopeRef = useRef(scopeKey);
-  activeScopeRef.current = scopeKey;
+  /** 每次打开或换图都推进；只有最新一次请求的 token 才能写回结果与 busy。 */
+  const requestSeq = useRef(0);
+  const scopeRef = useRef(scopeKey);
+  scopeRef.current = scopeKey;
+  const openRef = useRef(open);
+  openRef.current = open;
   const tabRefs = useRef<Record<AuditTabKey, HTMLButtonElement | null>>({
     coverage: null,
     orphans: null,
@@ -91,35 +111,33 @@ function GraphAuditDrawerInner({
   const [addingOrg, setAddingOrg] = useState<string | null>(null);
   const [actionError, setActionError] = useState('');
   const [actionNotice, setActionNotice] = useState('');
-  const [topologyData, setTopologyData] = useState<TopologyAuditOut | null>(null);
-  const [topologyLoading, setTopologyLoading] = useState(false);
-  const [topologyError, setTopologyError] = useState('');
+  const [topologyState, setTopologyState] = useState<TopologyResultState>(
+    { scopeKey, data: null, loading: false, error: '' },
+  );
+
+  /** 只有发起时的作用域仍是当前作用域、且 token 未被后续请求/重置顶掉时才允许写状态。 */
+  function isCurrent(token: number, startScope: string): boolean {
+    return mountedRef.current && openRef.current
+      && token === requestSeq.current && scopeRef.current === startScope;
+  }
 
   async function runTopologyAudit() {
-    if (topologyLoading) return;
+    const token = ++requestSeq.current;
     const startScope = scopeKey;
-    setTopologyLoading(true);
-    setTopologyError('');
+    setTopologyState({ scopeKey, data: null, loading: true, error: '' });
     try {
       const out = await graphAssistApi.topologyAudit(caseId, graphId ? { graph_id: graphId } : undefined);
-      if (!mountedRef.current || activeScopeRef.current !== startScope) return;
-      setTopologyData(out);
+      if (!isCurrent(token, startScope)) return;
+      setTopologyState({ scopeKey: startScope, data: out, loading: false, error: '' });
     } catch (cause) {
-      if (!mountedRef.current || activeScopeRef.current !== startScope) return;
-      setTopologyError(describeError(cause));
-    } finally {
-      if (mountedRef.current && activeScopeRef.current === startScope) {
-        setTopologyLoading(false);
-      }
+      if (!isCurrent(token, startScope)) return;
+      setTopologyState({ scopeKey: startScope, data: null, loading: false, error: describeError(cause) });
     }
   }
 
-  const [auditState, setAuditState] = useState<{
-    scopeKey: string;
-    data: GraphAuditOut | null;
-    loading: boolean;
-    error: string;
-  }>({ scopeKey, data: null, loading: false, error: '' });
+  const [auditState, setAuditState] = useState<AuditResultState>(
+    { scopeKey, data: null, loading: false, error: '' },
+  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -132,28 +150,29 @@ function GraphAuditDrawerInner({
     };
   }, [open]);
 
+  // 关闭即卸载（见外层 GraphAuditDrawer），本作用域的全部状态天然作废；
+  // 这里无需再为 open=false 写重置分支，避免留下永不执行的状态重置。
+
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
     const { signal } = controller;
+    const token = ++requestSeq.current;
+    const startScope = scopeKey;
     setActionError('');
-    setAuditState((prev) => (prev.scopeKey === scopeKey
+    // 同一作用域内重新扫描时保留已有表格，避免整块闪空；换作用域则必须清空。
+    setAuditState((prev: AuditResultState) => (prev.scopeKey === startScope
       ? { ...prev, loading: true, error: '' }
-      : { scopeKey, data: null, loading: true, error: '' }));
+      : { scopeKey: startScope, data: null, loading: true, error: '' }));
 
     graphAssistApi.audit(caseId, graphId ? { graph_id: graphId } : undefined, signal)
       .then((result) => {
-        if (signal.aborted) return;
-        setAuditState({ scopeKey, data: result, loading: false, error: '' });
+        if (signal.aborted || !isCurrent(token, startScope)) return;
+        setAuditState({ scopeKey: startScope, data: result, loading: false, error: '' });
       })
       .catch((cause: unknown) => {
-        if (signal.aborted) return;
-        setAuditState((prev) => ({
-          scopeKey,
-          data: prev.scopeKey === scopeKey ? prev.data : null,
-          loading: false,
-          error: describeError(cause),
-        }));
+        if (signal.aborted || !isCurrent(token, startScope)) return;
+        setAuditState({ scopeKey: startScope, data: null, loading: false, error: describeError(cause) });
       });
 
     return () => controller.abort();
@@ -162,8 +181,11 @@ function GraphAuditDrawerInner({
   if (!open) return null;
 
   const audit = auditState.scopeKey === scopeKey ? auditState.data : null;
-  const loading = auditState.scopeKey === scopeKey ? auditState.loading : true;
+  const loading = auditState.scopeKey === scopeKey ? auditState.loading : false;
   const loadError = auditState.scopeKey === scopeKey ? auditState.error : '';
+  const topologyData = topologyState.scopeKey === scopeKey ? topologyState.data : null;
+  const topologyLoading = topologyState.scopeKey === scopeKey ? topologyState.loading : false;
+  const topologyError = topologyState.scopeKey === scopeKey ? topologyState.error : '';
 
   const gapMaterials = audit
     ? audit.coverage.materials.filter(
@@ -215,14 +237,15 @@ function GraphAuditDrawerInner({
     setActionNotice('');
     try {
       await onAddOrphanEntity(name, segmentId);
-      if (!mountedRef.current || activeScopeRef.current !== startScope) return;
+      if (!mountedRef.current || scopeRef.current !== startScope) return;
       setActionNotice(`已将「${name}」加入案件主体`);
-      setLocalRefresh((value) => value + 1);
+      setLocalRefresh((value: number) => value + 1);
     } catch (cause) {
-      if (!mountedRef.current || activeScopeRef.current !== startScope) return;
+      if (!mountedRef.current || scopeRef.current !== startScope) return;
       setActionError(describeError(cause));
     } finally {
-      if (mountedRef.current && activeScopeRef.current === startScope) {
+      // busy 复位不看作用域：换图或关闭时若仍卡着旧值，新作用域会一直不可点。
+      if (mountedRef.current) {
         setAddingOrg(null);
       }
     }

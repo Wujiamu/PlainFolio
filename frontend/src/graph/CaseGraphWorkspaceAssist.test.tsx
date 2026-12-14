@@ -42,7 +42,7 @@ vi.mock('react-router', async () => {
 });
 
 import {
-  annotationsApi, casesApi, chartsApi, graphApi, graphAssistApi, progressApi,
+  annotationsApi, casesApi, chartsApi, graphApi, progressApi,
 } from '../api/endpoints';
 import CaseGraphPage from './CaseGraphPage';
 import { RelationDialog } from './GraphDialogs';

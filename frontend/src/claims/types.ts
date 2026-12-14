@@ -100,6 +100,17 @@ export interface PendingClaimChange {
   after: ClaimItem;
 }
 
+export interface PendingClaimGroupChange {
+  id: string;
+  seq: number;
+  command: 'add_group' | 'update_group';
+  created_at: string;
+  group_id: string;
+  group_title: string;
+  before: ClaimGroup | null;
+  after: ClaimGroup;
+}
+
 export interface ClaimChangeRecord {
   id: string;
   seq: number;
@@ -125,6 +136,7 @@ export interface ClaimSnapshot {
   groups: ClaimGroup[];
   items: ClaimItem[];
   pending_changes: PendingClaimChange[];
+  pending_group_changes?: PendingClaimGroupChange[];
   changes: ClaimChangeRecord[];
   group_subtotals: Record<string, number>;
   totals_by_currency: CurrencyTotal[];

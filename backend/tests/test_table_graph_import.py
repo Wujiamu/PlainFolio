@@ -114,6 +114,20 @@ def test_preview_xlsx_multisheet_and_csv_encodings(db, store):
     )) == ErrorCode.INVALID_INPUT
 
 
+def test_preview_preserves_legacy_name_hint_for_a_bin_object_with_a_dat_receipt(db, store):
+    content = "金额,备注\n123,TEST-ONLY\n".encode()
+    built = build_material_with_storage(db, store, content=content, name="received.bin")
+    material = db.get(models.Material, built["material_id"])
+    intake = db.get(models.IntakeItem, material.intake_item_id)
+    intake.relative_source = "received.dat"
+    material.display_name = "corrected.csv"
+    db.commit()
+
+    preview = tgi.preview_table_columns(db, store, built["case_id"], material_id=material.id)
+    assert preview.selected_sheet == "CSV"
+    assert preview.sample_rows == [["123", "TEST-ONLY"]]
+
+
 def test_preview_rejects_oversize_corrupt_and_integrity_failures(db, store):
     case_id = create_case(db)
     db.commit()

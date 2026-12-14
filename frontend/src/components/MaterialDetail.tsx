@@ -1,6 +1,6 @@
 /** Material detail: classification, rename, preview/extracted text, working copy. */
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { describeError } from '../api/client';
+import { ApiError, describeError } from '../api/client';
 import { materialsApi, searchApi } from '../api/endpoints';
 import type { CreateWorkingCopyOutput, GetOriginalOutput, MaterialSummary }
   from '../api/endpoints';
@@ -38,12 +38,21 @@ export function MaterialDetail({ caseId, material, archived = false, onChanged }
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [original, setOriginal] = useState<GetOriginalOutput | null>(null);
-  const [originalLoading, setOriginalLoading] = useState(true);
+  const [fetchedOriginal, setOriginal] = useState<GetOriginalOutput | null>(null);
+  const [fetchingOriginal, setOriginalLoading] = useState(true);
+  const [fetchError, setOriginalError] = useState<string | null>(null);
+  const [originalAttempt, setOriginalAttempt] = useState(0);
   const [segments, setSegments] = useState<ExtractedSegment[] | null>(null);
   const [textMode, setTextMode] = useState(false);
-  const [workingCopy, setWorkingCopy] = useState<CreateWorkingCopyOutput | null>(null);
-  const [diffOpen, setDiffOpen] = useState(false);
+  const [createdCopy, setWorkingCopy] = useState<CreateWorkingCopyOutput | null>(null);
+  // Which material (and case) the open diff dialog belongs to.  A plain boolean
+  // would keep the dialog mounted for one render after a switch (new title, old
+  // dialog), and that render would already start a comparison for the new
+  // material under the old dialog's key.  Binding the identity means the old
+  // dialog is unmounted on the very first frame of the switch and nothing new
+  // opens by itself.
+  const diffIdentity = `${caseId}:${material.material_id}`;
+  const [diffOpenFor, setDiffOpenFor] = useState<string | null>(null);
   // Responses may land out of order; only the newest request may write state.
   const originalGeneration = useRef(0);
   const textGeneration = useRef(0);
@@ -53,15 +62,28 @@ export function MaterialDetail({ caseId, material, archived = false, onChanged }
   // version (copy, register, reparse) must compare against this, not just rely on
   // being started from a click: the click happened on the previous material.
   const scopeMaterial = useRef(material.material_id);
+  const sameMaterial = scopeMaterial.current === material.material_id;
+  const original = sameMaterial ? fetchedOriginal : null;
+  const originalError = sameMaterial ? fetchError : null;
+  const originalLoading = !sameMaterial || fetchingOriginal;
+  const workingCopy = sameMaterial ? createdCopy : null;
 
   useEffect(() => {
     setCategory(material.category);
     setName(material.display_name);
     setAcquisition(material.acquisition ?? '');
     setRevision(material.revision);
+  }, [material.category, material.display_name, material.acquisition, material.revision]);
+
+  useEffect(() => {
     setNotice(null);
     setError(null);
     setWorkingCopy(null);
+    // A diff opened for the previous material must not survive the switch: its
+    // version selection and rendered comparison belong to that material.  The
+    // render guard below already unmounts it on the first frame; clearing here
+    // keeps the state from being reused if the id ever comes back.
+    setDiffOpenFor(null);
     // A request from the previous material may still be in flight and will never
     // clear its own busy flag (its completion is discarded as stale).  Reset here
     // or the new material opens with every button disabled.
@@ -69,31 +91,37 @@ export function MaterialDetail({ caseId, material, archived = false, onChanged }
     // The previous material's file must never be shown under the new title:
     // its preview, download link, "create working copy" and "reparse" all point
     // at a different file.  Clear first, then fill in.
-    setOriginal(null);
-    setSegments(null);
-    setOriginalLoading(true);
     // Invalidate every request that belongs to the previous material.  Bumping
     // only the original's generation let a late text response from A land under
     // B's title until B's own text arrived.
-    const generation = ++originalGeneration.current;
     textGeneration.current += 1;
     copyGeneration.current += 1;
     editGeneration.current += 1;
     scopeMaterial.current = material.material_id;
+  }, [caseId, material.material_id]);
+
+  useEffect(() => {
+    setOriginal(null);
+    setSegments(null);
+    setOriginalError(null);
+    setOriginalLoading(true);
+    const generation = ++originalGeneration.current;
+    textGeneration.current += 1;
     const controller = new AbortController();
     materialsApi.original(caseId, material.material_id, controller.signal)
       .then((value) => {
-        if (originalGeneration.current === generation) setOriginal(value);
+        if (!controller.signal.aborted && originalGeneration.current === generation) setOriginal(value);
       })
-      .catch(() => {
-        // An abort also lands here; only the newest request may clear state.
-        if (originalGeneration.current === generation) setOriginal(null);
+      .catch((cause: unknown) => {
+        if (controller.signal.aborted || originalGeneration.current !== generation) return;
+        if (cause instanceof ApiError && cause.details.reason === 'no_original_version') return;
+        setOriginalError(describeError(cause));
       })
       .finally(() => {
-        if (originalGeneration.current === generation) setOriginalLoading(false);
+        if (!controller.signal.aborted && originalGeneration.current === generation) setOriginalLoading(false);
       });
     return () => controller.abort();
-  }, [caseId, material.material_id, material.category, material.display_name, material.revision]);
+  }, [caseId, material.material_id, originalAttempt]);
 
   const loadText = useCallback(async (fileVersionId: string) => {
     const generation = ++textGeneration.current;
@@ -314,7 +342,7 @@ export function MaterialDetail({ caseId, material, archived = false, onChanged }
         <Button variant="quiet" disabled={!original || busy || archived} onClick={() => void reparse()}>
           重新解析
         </Button>
-        <Button variant="quiet" disabled={!original || busy} onClick={() => setDiffOpen(true)}>
+        <Button variant="quiet" disabled={!original || busy} onClick={() => setDiffOpenFor(diffIdentity)}>
           版本对比
         </Button>
         {original ? (
@@ -324,12 +352,12 @@ export function MaterialDetail({ caseId, material, archived = false, onChanged }
           </a>
         ) : null}
       </div>
-      {diffOpen ? (
+      {diffOpenFor === diffIdentity ? (
         <MaterialVersionDiffDialog
           caseId={caseId}
           materialId={material.material_id}
           currentVersionId={original?.file_version_id}
-          onClose={() => setDiffOpen(false)}
+          onClose={() => setDiffOpenFor(null)}
         />
       ) : null}
 
@@ -339,10 +367,15 @@ export function MaterialDetail({ caseId, material, archived = false, onChanged }
         </p>
       ) : null}
 
-      {original ? <AddAnnotation key={original.file_version_id} caseId={caseId} versionId={original.file_version_id}
-        pdf={/\.pdf$/i.test(material.relative_source)} archived={archived} /> : null}
-      <PreviewPane caseId={caseId} original={original} segments={segments}
-                   loading={originalLoading} textMode={textMode} onTextMode={setTextMode} />
+      {original ? <AddAnnotation key={original.file_version_id} caseId={caseId}
+        versionId={original.file_version_id} name={material.display_name}
+        pdf={/\.pdf$/i.test(material.relative_source)}
+        image={/\.(png|jpe?g|gif|webp|tiff?|bmp)$/i.test(material.relative_source)}
+        archived={archived} /> : null}
+      {originalError ? <ErrorState message={originalError}
+                                   onRetry={() => setOriginalAttempt((attempt) => attempt + 1)} />
+        : <PreviewPane caseId={caseId} original={original} segments={segments}
+                       loading={originalLoading} textMode={textMode} onTextMode={setTextMode} />}
     </article>
   );
 }

@@ -19,6 +19,8 @@ vi.mock('../api/endpoints', async () => {
     casesApi: {
       ...actual.casesApi, overview: vi.fn(), archive: vi.fn(), unarchive: vi.fn(),
     },
+    factEventsApi: { ...actual.factEventsApi, list: vi.fn(), update: vi.fn() },
+    searchApi: { ...actual.searchApi, readSource: vi.fn() },
   };
 });
 
@@ -27,7 +29,7 @@ vi.mock('react-router', async () => {
   return { ...actual, useParams: () => ({ caseId: 'case-graph-1' }) };
 });
 
-import { annotationsApi, casesApi, graphApi, progressApi } from '../api/endpoints';
+import { annotationsApi, casesApi, factEventsApi, graphApi, progressApi, searchApi } from '../api/endpoints';
 import CaseGraphPage from './CaseGraphPage';
 
 const workspace = vi.mocked(graphApi.workspace);
@@ -36,6 +38,8 @@ const snapshotNodes = vi.mocked(progressApi.snapshot);
 const seqs = vi.mocked(progressApi.seqs);
 const annotations = vi.mocked(annotationsApi.list);
 const overview = vi.mocked(casesApi.overview);
+const factList = vi.mocked(factEventsApi.list);
+const readSource = vi.mocked(searchApi.readSource);
 
 beforeAll(() => {
   class ResizeObserverMock {
@@ -168,6 +172,8 @@ beforeEach(() => {
   overview.mockResolvedValue({
     case_id: CASE, title: '甲公司诉乙公司合同纠纷', revision: 1, archived_at: null,
   } as never);
+  factList.mockResolvedValue({ events: [], date_candidates: [] } as never);
+  readSource.mockReset();
 });
 
 function renderPage() {
@@ -203,6 +209,39 @@ describe('真实案件关系图页', () => {
     fireEvent.click(label!);
     const inspector = await screen.findByLabelText('关系详情');
     await userEvent.click(within(inspector).getAllByRole('button', { name: '查看原文' })[0]);
+    const dialog = await screen.findByRole('dialog', { name: '原件预览' });
+    expect(dialog.textContent).toContain('股权转让协议.pdf');
+    expect(dialog.textContent).toContain('第 2 页');
+    const image = within(dialog).getByRole('img') as HTMLImageElement;
+    expect(image.getAttribute('src'))
+      .toBe(`/api/v1/cases/${CASE}/file-versions/ver-9/page-preview?page=2`);
+  }, 30000);
+
+  it('时间线事件出处把 seg:<uuid> 还原为裸片段并打开同案 SourcePreview', async () => {
+    workspace.mockResolvedValue(apiWorkspace() as never);
+    factList.mockResolvedValue({
+      events: [{
+        id: 'fe-1', case_id: CASE, track: 'contract', occurred_on: '2026-10-01',
+        title: '签署股权转让协议', summary: null, amount_cents: null, currency: null,
+        material_id: 'mat-1', source_ref: 'seg:seg-1', actor: 'human',
+        review_state: 'confirmed', revision: 0, removed_at: null,
+        created_at: '2026-10-01T00:00:00Z', updated_at: '2026-10-01T00:00:00Z',
+      }],
+      date_candidates: [],
+    } as never);
+    readSource.mockResolvedValue({
+      source_ref: 'seg-1', material_id: 'mat-1', file_version_id: 'ver-9',
+      parse_run_id: 'run-1', locator: { type: 'pdf', page: 2 }, text: '张三持股45%',
+      method: 'native', display_name: '股权转让协议.pdf',
+      context_before: '', context_after: '',
+    } as never);
+
+    renderPage();
+    await waitFor(() => { expect(nodeNames()).toContain('张三'); }, { timeout: 12000 });
+    await userEvent.click(screen.getByRole('button', { name: '多轨事实时间线' }));
+    await userEvent.click(await screen.findByRole('button', { name: '查原文' }));
+
+    expect(readSource).toHaveBeenCalledWith(CASE, 'seg-1', 120);
     const dialog = await screen.findByRole('dialog', { name: '原件预览' });
     expect(dialog.textContent).toContain('股权转让协议.pdf');
     expect(dialog.textContent).toContain('第 2 页');

@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
-import { describeError } from '../api/client';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ApiError, describeError } from '../api/client';
 import { claimsApi } from '../api/endpoints';
-import type { ClaimExposureOutput, ScenarioKind } from '../api/endpoints';
-import { formatCents } from './money';
+import type { ClaimExposureOutput, ClaimScenarioOut, ScenarioKind } from '../api/endpoints';
+import { formatCents, parseAmountToCents } from './money';
 
 const SCENARIO_LABELS: Record<ScenarioKind, string> = {
   conservative: '保守',
@@ -14,6 +14,21 @@ const ORDERED_KINDS: ScenarioKind[] = ['conservative', 'baseline', 'optimistic']
 
 function formatCurrencyAmount(cents: number, currency: string): string {
   return `${currency} ${formatCents(cents)}`;
+}
+
+/**
+ * 把「百分之一单位」的整数（基点、分）渲染成纯十进制字符串，供 number 输入框
+ * 使用：整数除余，不经浮点，也不加千分位。6500 → "65"，123400 → "1234"，
+ * 123456 → "1234.56"。往返 parseAmountToCents 精确无损。
+ */
+function formatHundredths(value: number): string {
+  const negative = value < 0;
+  const absolute = Math.abs(value);
+  const whole = Math.floor(absolute / 100);
+  const frac = absolute % 100;
+  if (frac === 0) return `${negative ? '-' : ''}${whole}`;
+  const fracText = String(frac).padStart(2, '0').replace(/0+$/, '');
+  return `${negative ? '-' : ''}${whole}.${fracText}`;
 }
 
 export function ExposureRangeChart({
@@ -30,6 +45,9 @@ export function ExposureRangeChart({
   const [costYuan, setCostYuan] = useState('5000');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // 记录已回填的对象（id:revision）：只在切换到另一对象/新修订时回填，慢响应
+  // 返回同一对象时不会覆盖用户正在输入的值。
+  const filledKey = useRef<string>('');
 
   const load = useCallback(async (signal?: AbortSignal) => {
     setError('');
@@ -47,30 +65,74 @@ export function ExposureRangeChart({
     return () => controller.abort();
   }, [load]);
 
+  // 切换档位/币种时，用当前快照里同一对象的已保存值回填表单：提交时携带的
+  // revision 与表单数值始终属于同一对象，不会拿 A 档旧值套 B 档的新 revision。
+  useEffect(() => {
+    if (!exposure) return;
+    const normalized = currency.trim().toUpperCase() || 'CNY';
+    const match = exposure.scenarios.find(
+      (scenario: ClaimScenarioOut) =>
+        scenario.currency === normalized && scenario.scenario_kind === kind,
+    );
+    const key = match ? `${match.id}:${match.revision}` : `new:${normalized}:${kind}`;
+    if (key === filledKey.current) return;
+    filledKey.current = key;
+    // 仅命中已保存对象时回填：新对象保留用户正在输入的值（首建不会覆盖他人，
+    // 服务端重复首建会 409），避免逐字输入币种时把已填比例/成本清回默认值。
+    if (match) {
+      setRatePercent(formatHundredths(match.recovery_rate_bps));
+      setCostYuan(formatHundredths(match.litigation_cost_cents));
+    }
+  }, [exposure, kind, currency]);
+
   async function submitScenario(event: React.FormEvent) {
     event.preventDefault();
     if (readOnly || busy) return;
-    const pct = Number(ratePercent);
-    const cost = Number(costYuan);
-    if (!Number.isFinite(pct) || pct < 0 || pct > 100 || !Number.isFinite(cost) || cost < 0) {
-      setError('胜诉/回款比例需在 0~100%，诉讼成本须为非负数字。');
+    // 全程整数：百分比两位小数 ×100 即基点，元 ×100 即分，均用字符串解析，
+    // 不经过 Number 浮点，避免接近上界时少一分。
+    const rateParsed = parseAmountToCents(ratePercent);
+    const costParsed = parseAmountToCents(costYuan);
+    if (!rateParsed.ok || !costParsed.ok) {
+      setError('胜诉/回款比例需在 0~100%，诉讼成本须为非负数字，最多两位小数。');
       return;
     }
-    const recoveryRateBps = Math.round(pct * 100);
-    const litigationCostCents = Math.round(cost * 100);
+    const recoveryRateBps = rateParsed.cents;
+    const litigationCostCents = costParsed.cents;
+    if (recoveryRateBps > 10000) {
+      setError('胜诉/回款比例需在 0~100%。');
+      return;
+    }
+    const normalized = currency.trim().toUpperCase() || 'CNY';
+    // 同一对象才有 revision：命中已保存情景才按 id+revision 更新，否则首建。
+    const existing = exposure?.scenarios.find(
+      (scenario: ClaimScenarioOut) =>
+        scenario.currency === normalized && scenario.scenario_kind === kind,
+    );
+    // 省略 note：更新时服务端保留原备注，首建默认无备注，避免静默清空。
+    const body = {
+      scenario_kind: kind,
+      currency: normalized,
+      recovery_rate_bps: recoveryRateBps,
+      litigation_cost_cents: litigationCostCents,
+      ...(existing
+        ? { scenario_id: existing.id, expected_revision: existing.revision }
+        : {}),
+    };
     setBusy(true);
     setError('');
     try {
-      const updated = await claimsApi.saveScenario(caseId, {
-        scenario_kind: kind,
-        currency: currency.trim().toUpperCase() || 'CNY',
-        recovery_rate_bps: recoveryRateBps,
-        litigation_cost_cents: litigationCostCents,
-        note: null,
-      });
+      const updated = await claimsApi.saveScenario(caseId, body);
       setExposure(updated);
     } catch (cause) {
       setError(describeError(cause));
+      if (cause instanceof ApiError && cause.status === 409) {
+        // 冲突后只刷新服务端状态供核对，绝不自动用新 revision 重放旧值。
+        try {
+          setExposure(await claimsApi.exposure(caseId));
+        } catch {
+          // 保留上面的冲突提示。
+        }
+      }
     } finally {
       setBusy(false);
     }

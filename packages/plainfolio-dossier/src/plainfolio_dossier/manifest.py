@@ -26,7 +26,7 @@ from pypdf import PdfReader
 
 from . import path_fence
 from .errors import DossierError
-from .models import BindingSpec, CaseMeta, DossierSpec, GroupSpec, ItemSpec
+from .models import BindingSpec, CaseMeta, DossierSpec, GroupSpec, ItemSpec, page_binding_problem
 
 CSV_COLUMNS = ("group", "title", "purpose", "file_path", "page_start", "page_end", "acquisition")
 ROOT_LABEL = "根目录材料"
@@ -397,31 +397,11 @@ def _page_issues(path: Path, binding: BindingSpec, *, label: str, group: str,
     issues: list[dict[str, Any]] = []
     start = binding.page_start
     end = binding.page_end
-    if start is not None and start < 1:
+    problem = page_binding_problem(start, end, label=label)
+    if problem is not None:
+        code, message = problem
         issues.append(_issue(
-            "error", "page_invalid",
-            f"{label} 的起始页必须 ≥ 1（当前 {start}）",
-            group=group, item=item, item_code=label, file_path=str(path),
-        ))
-        return issues
-    if end is not None and end < 1:
-        issues.append(_issue(
-            "error", "page_invalid",
-            f"{label} 的结束页必须 ≥ 1（当前 {end}）",
-            group=group, item=item, item_code=label, file_path=str(path),
-        ))
-        return issues
-    if end is not None and start is None:
-        issues.append(_issue(
-            "error", "page_range_incomplete",
-            f"{label} 只填了结束页 {end}，缺起始页",
-            group=group, item=item, item_code=label, file_path=str(path),
-        ))
-        return issues
-    if start is not None and end is not None and end < start:
-        issues.append(_issue(
-            "error", "page_range_inverted",
-            f"{label} 的页码范围倒挂：第 {start} 页 > 第 {end} 页",
+            "error", code, message,
             group=group, item=item, item_code=label, file_path=str(path),
         ))
         return issues

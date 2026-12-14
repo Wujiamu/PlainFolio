@@ -126,12 +126,3 @@ export function ErrorState({ message, onRetry }: { message: string; onRetry?: ()
 export function LoadingState({ label = '加载中…' }: { label?: string }) {
   return <p style={{ color: palette.textMuted, fontSize: 13, padding: spacing.md }}>{label}</p>;
 }
-
-export function SectionTitle({ children }: { children: ReactNode }) {
-  return (
-    <h2 style={{ fontSize: 13, letterSpacing: '0.04em', textTransform: 'uppercase',
-                 color: palette.textMuted, margin: `0 0 ${spacing.sm}px` }}>
-      {children}
-    </h2>
-  );
-}

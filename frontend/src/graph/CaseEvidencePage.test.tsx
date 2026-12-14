@@ -5,7 +5,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../api/endpoints', async () => {
   const actual = await vi.importActual<typeof import('../api/endpoints')>('../api/endpoints');
@@ -18,6 +18,8 @@ vi.mock('../api/endpoints', async () => {
       ...actual.evidenceApi, previewImport: vi.fn(), importCatalog: vi.fn(),
       confirmItem: vi.fn(), rejectItem: vi.fn(), acceptChange: vi.fn(),
     },
+    evidenceMatrixApi: { ...actual.evidenceMatrixApi, get: vi.fn() },
+    searchApi: { ...actual.searchApi, readSource: vi.fn() },
     materialsApi: {
       ...actual.materialsApi, original: vi.fn(), downloadBlob: vi.fn(),
     },
@@ -30,11 +32,12 @@ vi.mock('react-router', async () => {
 });
 
 import {
-  annotationsApi, evidenceApi, graphApi, materialsApi, progressApi,
+  annotationsApi, evidenceApi, evidenceMatrixApi, graphApi, materialsApi, progressApi, searchApi,
 } from '../api/endpoints';
 import CaseEvidencePage from './CaseEvidencePage';
 
 const CASE = 'case-ev-1';
+const SEG = '2f3a4b5c-6d7e-4f80-9a1b-2c3d4e5f6a7b';
 
 const workspace = vi.mocked(graphApi.workspace);
 const rules = vi.mocked(graphApi.rules);
@@ -46,6 +49,17 @@ const importCatalog = vi.mocked(evidenceApi.importCatalog);
 const confirmItem = vi.mocked(evidenceApi.confirmItem);
 const original = vi.mocked(materialsApi.original);
 const downloadBlob = vi.mocked(materialsApi.downloadBlob);
+const matrixGet = vi.mocked(evidenceMatrixApi.get);
+const readSource = vi.mocked(searchApi.readSource);
+
+beforeAll(() => {
+  HTMLDialogElement.prototype.showModal = function showModal(this: HTMLDialogElement) {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close = function close(this: HTMLDialogElement) {
+    this.open = false;
+  };
+});
 
 function apiWorkspace(overrides: Record<string, unknown> = {}) {
   const base = {
@@ -131,6 +145,21 @@ beforeEach(() => {
   confirmItem.mockResolvedValue(apiWorkspace({ seq: 5 }) as never);
   original.mockResolvedValue({ file_version_id: 'ver-7', integrity_status: 'ok' } as never);
   downloadBlob.mockResolvedValue(new Blob(['group,item']) as never);
+  matrixGet.mockResolvedValue({
+    propositions: [{
+      id: 'p1', case_id: CASE, title: '合同成立', category: null,
+      position: 0, revision: 0, is_blank: false, is_isolated: false, has_rebutted: false,
+    }],
+    rows: [
+      { target_kind: 'evidence_item', target_id: 'ei-1', code: '证据1-1', title: '股权转让协议' },
+    ],
+    cells: [{
+      id: 'mc-1', case_id: CASE, proposition_id: 'p1', evidence_item_id: 'ei-1',
+      material_id: null, strength: 'direct', note: null, source_ref: `seg:${SEG}`, revision: 0,
+    }],
+    blank_proposition_ids: [], isolated_proposition_ids: [], rebutted_proposition_ids: [],
+  } as never);
+  readSource.mockReset();
 });
 
 function renderPage() {
@@ -206,6 +235,52 @@ describe('真实案件证据目录页', () => {
     const edit = [...document.querySelectorAll('button')]
       .filter((button) => button.textContent === '编辑');
     expect(edit.every((button) => (button as HTMLButtonElement).disabled)).toBe(true);
+  }, 20000);
+
+  it('矩阵单元格片段出处跳同案原文：seg:<uuid> 还原裸片段并打开 SourcePreview', async () => {
+    readSource.mockResolvedValue({
+      source_ref: SEG, material_id: 'mat-1', file_version_id: 'ver-7',
+      parse_run_id: 'run-1', locator: { type: 'pdf', page: 3 }, text: '股权转让合意',
+      method: 'native', display_name: '股权转让协议.pdf',
+      context_before: '', context_after: '',
+    } as never);
+    renderPage();
+    await waitFor(() => { expect(screen.getByText('股权转让协议')).toBeTruthy(); });
+    await userEvent.click(screen.getByRole('button', { name: '待证事实覆盖矩阵' }));
+    await userEvent.click(await screen.findByRole('button', { name: '查原文' }));
+
+    expect(readSource).toHaveBeenCalledWith(CASE, SEG, 120);
+    const dialog = await screen.findByRole('dialog', { name: '原件预览' });
+    expect(dialog.textContent).toContain('股权转让协议.pdf');
+    expect(dialog.textContent).toContain('第 3 页');
+  }, 20000);
+
+  it('矩阵单元格自由文字出处按原文显示，不误跳原文也不报错', async () => {
+    matrixGet.mockResolvedValue({
+      propositions: [{
+        id: 'p1', case_id: CASE, title: '合同成立', category: null,
+        position: 0, revision: 0, is_blank: false, is_isolated: false, has_rebutted: false,
+      }],
+      rows: [
+        { target_kind: 'evidence_item', target_id: 'ei-1', code: '证据1-1', title: '股权转让协议' },
+      ],
+      cells: [{
+        id: 'mc-1', case_id: CASE, proposition_id: 'p1', evidence_item_id: 'ei-1',
+        material_id: null, strength: 'direct', note: null,
+        source_ref: '合同第 3 页第 2 段', revision: 0,
+      }],
+      blank_proposition_ids: [], isolated_proposition_ids: [], rebutted_proposition_ids: [],
+    } as never);
+    renderPage();
+    await waitFor(() => { expect(screen.getByText('股权转让协议')).toBeTruthy(); });
+    await userEvent.click(screen.getByRole('button', { name: '待证事实覆盖矩阵' }));
+    await screen.findByRole('table');
+
+    // 旧文字出处按原文可读，无「查原文」入口，也不会发出片段请求或落到错误提示。
+    expect(screen.getByText('合同第 3 页第 2 段')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '查原文' })).toBeNull();
+    expect(readSource).not.toHaveBeenCalled();
+    expect(screen.queryByText(/出处定位失败/)).toBeNull();
   }, 20000);
 
   it('一键装卷（ZIP）可触发下载并在服务端拒绝时提示原因', async () => {

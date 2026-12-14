@@ -11,7 +11,8 @@ from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.pdfgen import canvas
 from sqlalchemy import select
 
-from legal_workbench import models, parsing, worker
+from legal_workbench import imports, jobs, materials, models, parsing, search, worker
+from legal_workbench.api.files import preview_pdf_page
 from legal_workbench.config import load_settings
 from legal_workbench.db import get_engine, get_session_factory
 from legal_workbench.errors import ErrorCode, WorkbenchError
@@ -129,7 +130,7 @@ def test_failed_later_run_does_not_replace_valid_version(db, store, tmp_path, mo
     version = db.get(models.FileVersion, built["file_version_id"])
     assert version.active_parse_run_id == run_id
 
-    def boom(path, settings, force):
+    def boom(*args, **kwargs):
         raise WorkbenchError(ErrorCode.PARSE_FAILED, "simulated failure")
 
     monkeypatch.setattr(pipeline, "_iter_units", boom)
@@ -139,6 +140,95 @@ def test_failed_later_run_does_not_replace_valid_version(db, store, tmp_path, mo
     db.expire_all()
     assert db.get(models.FileVersion, built["file_version_id"]).active_parse_run_id == run_id
     assert db.get(models.ParseRun, second_run).status == "failed"
+
+
+def test_retry_partial_job_reparses_without_replacing_its_old_reference(db, store, monkeypatch):
+    built = build(db, store, b"TEST-ONLY", "retry.txt")
+    case_id = built["case_id"]
+    real_iter = pipeline._iter_units
+
+    def partial(*args, **kwargs):
+        yield pipeline.ParsedUnit("text:0", {"paragraph": 0}, "旧段落")
+        yield pipeline.ParsedUnit("text:1", {"paragraph": 1}, "", status="failed")
+
+    monkeypatch.setattr(pipeline, "_iter_units", partial)
+    run_id, job_id, status = run_parse(db, store, built)
+    assert status == "partial"
+    previous = segments_of(db, run_id)[0].id
+    monkeypatch.setattr(pipeline, "_iter_units", real_iter)
+    replacement = jobs.retry_job(db, case_id=case_id, job_id=job_id)
+    assert replacement.id != job_id
+    assert jobs.retry_job(db, case_id=case_id, job_id=job_id).id == replacement.id
+    assert worker.run_worker(get_engine(), store, once=True) == 1
+    db.expire_all()
+    assert db.get(models.Job, job_id).status == "partial"
+    assert db.get(models.Job, replacement.id).status == "succeeded"
+    assert search.read_source(db, case_id=case_id, source_ref=previous).text == "旧段落"
+
+
+def test_worker_continues_pre_upgrade_job_without_mixing_checkpoint_segments(db, store):
+    built = build(db, store, b"TEST-ONLY first\n\nTEST-ONLY second", "legacy.txt")
+    case_id, version_id = built["case_id"], built["file_version_id"]
+    old_id, job_id = parsing.create_parse_run(db, case_id=case_id, file_version_id=version_id)
+
+    def interrupt(stage):
+        if stage == "unit:1":
+            raise RuntimeError("TEST-ONLY interruption after an old checkpoint")
+
+    with pytest.raises(RuntimeError):
+        pipeline.process_parse_job(get_session_factory(), store, job_id, fault_inject=interrupt)
+    old_segment, = segments_of(db, old_id)
+    old_ref, old_text = old_segment.id, old_segment.text
+    db.get(models.ParseRun, old_id).parser_version = "pipeline-1.0"
+    db.commit()
+    assert worker.run_worker(get_engine(), store, once=True) == 1
+    db.expire_all()
+    job = db.get(models.Job, job_id)
+    assert job.status == "succeeded" and job.target_id != old_id
+    assert db.get(models.FileVersion, version_id).active_parse_run_id == job.target_id
+    assert {segment.text for segment in segments_of(db, job.target_id)} == {"TEST-ONLY first", "TEST-ONLY second"}
+    assert search.read_source(db, case_id=case_id, source_ref=old_ref).text == old_text
+
+
+def test_pre_upgrade_job_does_not_displace_a_newer_queued_parse(db, store):
+    built = build(db, store, b"TEST-ONLY latest", "newer.txt")
+    case_id, version_id = built["case_id"], built["file_version_id"]
+    old_id, old_job = parsing.create_parse_run(db, case_id=case_id, file_version_id=version_id)
+    db.get(models.ParseRun, old_id).parser_version = "pipeline-1.0"
+    db.commit()
+    new_id, new_job = parsing.create_parse_run(db, case_id=case_id, file_version_id=version_id)
+    assert worker.run_worker(get_engine(), store, once=True) == 2
+    db.expire_all()
+    assert "较新的解析请求" in db.get(models.Job, old_job).error
+    assert db.get(models.Job, new_job).status == "succeeded"
+    assert db.get(models.FileVersion, version_id).active_parse_run_id == new_id
+
+
+@pytest.mark.parametrize("names", [("contract.dat", "contract.pdf"), ("contract.pdf", "contract.dat")])
+def test_deduplicated_bytes_use_the_receipt_format_in_parse_preview_and_copy(db, store, tmp_path, names):
+    source = tmp_path / "source"
+    source.mkdir()
+    contents = make_pdf(source / "seed.pdf", 1)
+    case_id = factories.create_case(db, "TEST-ONLY format")
+    db.commit()
+    settings = dataclasses.replace(load_settings(), import_roots=(source,), data_root=store.root)
+    for name in names:
+        file = source / name
+        file.write_bytes(contents)
+        imports.create_intake(db, store, case_id=case_id, source_path=str(file),
+                              source_label="TEST-ONLY", request_key=name, settings=settings)
+        worker.run_worker(get_engine(), store, once=True)
+    versions = dict(db.execute(select(models.Material.display_name, models.FileVersion).join(
+        models.FileVersion, models.Material.id == models.FileVersion.material_id,
+    )).all())
+    pdf, dat = versions["contract.pdf"], versions["contract.dat"]
+    assert pdf.stored_object_id == dat.stored_object_id
+    assert search.extracted_text(db, case_id=case_id, file_version_id=pdf.id).segments
+    assert not search.extracted_text(db, case_id=case_id, file_version_id=dat.id).segments
+    image = preview_pdf_page(str(case_id), str(pdf.id), 1, session=db, storage=store)
+    assert image.media_type == "image/png"
+    _, relative = materials.create_working_copy(db, store, case_id=case_id, file_version_id=pdf.id)
+    assert relative.endswith(".pdf") and store.managed_path(relative).read_bytes() == contents
 
 
 def test_older_run_finishing_late_does_not_regress(db, store, tmp_path):

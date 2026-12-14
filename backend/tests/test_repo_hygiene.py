@@ -87,6 +87,7 @@ def test_package_versions_stay_in_sync() -> None:
     launcher_text = (ROOT / "backend" / "src" / "legal_workbench" / "desktop_launcher.py").read_text(encoding="utf-8")
     m = re.search(r'^APP_VERSION\s*=\s*"([^"]+)"', launcher_text, re.MULTILINE)
     assert m is not None, "APP_VERSION not found in desktop_launcher.py"
+    openapi_contract = json.loads((ROOT / "docs" / "openapi.json").read_text(encoding="utf-8"))
 
     versions = {
         "backend/pyproject.toml": backend_version,
@@ -94,6 +95,7 @@ def test_package_versions_stay_in_sync() -> None:
         "plugins/plainfolio/plugin.json": plugin_pkg["version"],
         ".agents/plugins/marketplace.json": marketplace["plugins"][0]["version"],
         "desktop_launcher.py": m.group(1),
+        "docs/openapi.json": openapi_contract["info"]["version"],
     }
     assert len(set(versions.values())) == 1, f"Version mismatch across manifests: {versions}"
 

@@ -129,12 +129,16 @@ export interface ProgressSnapshot {
 }
 
 export type NodeChanges = Partial<Pick<ProgressNode,
-  'title' | 'state' | 'note' | 'date_start' | 'date_end'>>;
+  'title' | 'state' | 'note' | 'date_start' | 'date_end'>> & {
+  /** 明确要求把该节点日期写入案件期限（首次建立关联）；已关联的条目随后自动跟随。 */
+  sync_deadline?: boolean;
+};
 
 export type ProgressCommand =
   | { type: 'add_node'; parent_id: string | null; kind: string; title: string;
       position?: number; state?: string; note?: string | null;
-      date_start?: string | null; date_end?: string | null; request_key?: string }
+      date_start?: string | null; date_end?: string | null; request_key?: string
+      sync_deadline?: boolean }
   | { type: 'update_node'; node_id: string; expected_revision: number; changes: NodeChanges }
   | { type: 'move_node'; node_id: string; expected_revision: number;
       new_parent_id: string | null; before_node_id?: string | null }

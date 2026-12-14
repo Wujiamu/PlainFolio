@@ -470,6 +470,66 @@ def test_insert_unknown_fragment(db):
         case_id=case_id, fragment_key="nope"), actor="human", entry="local-web")) == ErrorCode.NOT_FOUND
 
 
+def test_fragment_and_node_replay_use_original_request(db):
+    case_id = create_case(db)
+    db.commit()
+    payload = InsertFragmentInput(case_id=case_id, fragment_key="second-instance", request_key="fragment-1")
+    original = progress.insert_fragment(db, payload, actor="agent", entry="cli")
+    repeated = progress.insert_fragment(db, payload, actor="agent", entry="mcp")
+    assert repeated.seq == original.seq
+    assert repeated.last_change_id == original.last_change_id
+    assert len(repeated.nodes) == len(original.nodes)
+    assert _codes(lambda: _add(db, case_id, title="不同命令", actor="agent",
+                               request_key="fragment-1")) == ErrorCode.CONFLICT
+    db.rollback()
+    _add(db, case_id, title="首次", actor="agent", request_key="node-1")
+    assert _codes(lambda: _add(db, case_id, title="异参", actor="agent",
+                               request_key="node-1")) == ErrorCode.CONFLICT
+
+
+def test_confirming_older_agent_edit_does_not_publish_newer_unconfirmed_deadline(db):
+    case_id = create_case(db)
+    db.commit()
+    node = _node(_add(db, case_id, title="TEST-ONLY 开庭"), "TEST-ONLY 开庭")
+    first = progress.update_node(db, UpdateNodeInput(
+        case_id=case_id, node_id=node.id, expected_revision=node.revision,
+        changes=NodeChanges(date_end=date(2026, 12, 24))), actor="agent", entry="mcp")
+    node = _node(first, "TEST-ONLY 开庭")
+    second = progress.update_node(db, UpdateNodeInput(
+        case_id=case_id, node_id=node.id, expected_revision=node.revision,
+        changes=NodeChanges(title="TEST-ONLY 改期", state="completed")), actor="agent", entry="mcp")
+    assert _codes(lambda: progress.accept_change(db, ChangeIdInput(
+        case_id=case_id, change_id=first.last_change_id), actor="human", entry="local-web")) == ErrorCode.CONFLICT
+    db.rollback()
+    assert not _auto(_deadlines(db, case_id), node.id)
+    approved = progress.accept_all(db, AcceptAllInput(
+        case_id=case_id, change_ids=[second.last_change_id, first.last_change_id]),
+        actor="human", entry="local-web")
+    assert not approved.pending_changes
+    deadline, = _auto(_deadlines(db, case_id), node.id)
+    assert deadline.title == "TEST-ONLY 改期" and deadline.completed and deadline.due == date(2026, 12, 24)
+
+
+def test_reverting_later_pending_edit_keeps_the_formal_deadline(db):
+    case_id = create_case(db)
+    db.commit()
+    due = date(2026, 12, 24)
+    node = _node(progress.add_node(db, AddNodeInput(
+        case_id=case_id, kind="stage", title="已确认", date_end=due, sync_deadline=True,
+    ), actor="human", entry="local-web"), "已确认")
+    for title in ("待确认 A", "待确认 B"):
+        changed = progress.update_node(db, UpdateNodeInput(
+            case_id=case_id, node_id=node.id, expected_revision=node.revision,
+            changes=NodeChanges(title=title),
+        ), actor="agent", entry="mcp")
+        node = _node(changed, title)
+    reverted = progress.revert_change(db, ChangeIdInput(case_id=case_id, change_id=changed.last_change_id),
+                                     actor="human", entry="local-web")
+    assert _node(reverted, "待确认 A").id == node.id
+    deadline, = _auto(_deadlines(db, case_id), node.id)
+    assert deadline.title == "已确认" and deadline.due == due
+
+
 # --- soft delete / restore --------------------------------------------------
 
 def test_remove_requires_no_children_and_restore(db):
@@ -902,3 +962,243 @@ def test_progress_node_syncs_deadline_to_case_deadlines(db):
     synced = [d for d in updated_case.deadlines if d.title == "一审开庭"][0]
     assert synced.due == date(2026, 12, 25)
     assert synced.completed is True
+
+
+# --- 期限镜像：稳定 node_id 关联（0.1.1 复审）--------------------------------
+
+def _deadlines(db, case_id):
+    from legal_workbench import cases as cases_service
+    return cases_service.get_case(db, case_id).deadlines
+
+
+def _manual(deadlines, title):
+    return [d for d in deadlines if d.node_id is None and d.title == title]
+
+
+def _auto(deadlines, node_id):
+    return [d for d in deadlines if d.node_id is not None and str(d.node_id) == str(node_id)]
+
+
+def _schedule(db, case_id, entries):
+    from legal_workbench import cases as cases_service
+    from legal_workbench.schemas import Deadline
+    ov = cases_service.get_case(db, case_id)
+    return cases_service.update_schedule(
+        db, cases_service.CaseScheduleInput(
+            case_id=case_id, expected_revision=ov.revision,
+            deadlines=[Deadline(title=t, due=date.fromisoformat(d), kind="internal")
+                       for t, d in entries]))
+
+
+def test_same_title_manual_and_auto_deadline_are_independent(db):
+    """同名手工期限与自动镜像并存：只按 node_id 定位，手工条目不被覆盖。"""
+    case_id = create_case(db)
+    db.commit()
+    _schedule(db, case_id, [("一审开庭", "2026-12-10")])
+    snap = _add(db, case_id, kind="stage", title="一审开庭")
+    node = _node(snap, "一审开庭")
+    progress.update_node(db, UpdateNodeInput(
+        case_id=case_id, node_id=node.id, expected_revision=node.revision,
+        changes=NodeChanges(date_end=date(2026, 12, 22), sync_deadline=True)),
+        actor="human", entry="local-web")
+    deadlines = _deadlines(db, case_id)
+    manual = _manual(deadlines, "一审开庭")
+    auto = _auto(deadlines, node.id)
+    assert len(manual) == 1 and manual[0].due == date(2026, 12, 10)
+    assert len(auto) == 1 and auto[0].due == date(2026, 12, 22)
+    assert len(deadlines) == 2
+
+
+def test_rename_updates_only_auto_entry(db):
+    """重命名节点只改自动条目；同名手工条目保持原标题与日期。"""
+    case_id = create_case(db)
+    db.commit()
+    _schedule(db, case_id, [("开庭", "2026-12-10")])
+    snap = _add(db, case_id, kind="stage", title="开庭")
+    node = _node(snap, "开庭")
+    progress.update_node(db, UpdateNodeInput(
+        case_id=case_id, node_id=node.id, expected_revision=node.revision,
+        changes=NodeChanges(title="开庭（二次）", date_end=date(2026, 12, 22),
+                            sync_deadline=True)),
+        actor="human", entry="local-web")
+    deadlines = _deadlines(db, case_id)
+    manual = _manual(deadlines, "开庭")
+    assert len(manual) == 1 and manual[0].due == date(2026, 12, 10)
+    auto = _auto(deadlines, node.id)
+    assert len(auto) == 1
+    assert auto[0].title == "开庭（二次）"
+    assert auto[0].due == date(2026, 12, 22)
+    assert _manual(deadlines, "开庭（二次）") == []
+
+
+def test_clearing_dates_and_delete_hide_entry_then_restore(db):
+    """取消日期/删除后不再出现在对外期限；恢复后按原关联重新可见。"""
+    case_id = create_case(db)
+    db.commit()
+    _schedule(db, case_id, [("手工期限", "2026-12-10")])
+    snap = _add(db, case_id, kind="stage", title="开庭")
+    node = _node(snap, "开庭")
+    snap = progress.update_node(db, UpdateNodeInput(
+        case_id=case_id, node_id=node.id, expected_revision=node.revision,
+        changes=NodeChanges(date_end=date(2026, 12, 22), sync_deadline=True)),
+        actor="human", entry="local-web")
+    assert len(_auto(_deadlines(db, case_id), node.id)) == 1
+
+    # 清空日期 → 条目隐藏，但手工期限保留
+    node = _node(snap, "开庭")
+    progress.update_node(db, UpdateNodeInput(
+        case_id=case_id, node_id=node.id, expected_revision=node.revision,
+        changes=NodeChanges(date_end=None)), actor="human", entry="local-web")
+    deadlines = _deadlines(db, case_id)
+    assert _auto(deadlines, node.id) == []
+    assert len(_manual(deadlines, "手工期限")) == 1
+    assert [d.title for d in deadlines] == ["手工期限"]
+
+    # 重新填日期 → 同一条目恢复可见
+    snap = progress.get_progress(db, case_id)
+    node = _node(snap, "开庭")
+    progress.update_node(db, UpdateNodeInput(
+        case_id=case_id, node_id=node.id, expected_revision=node.revision,
+        changes=NodeChanges(date_end=date(2026, 12, 28))),
+        actor="human", entry="local-web")
+    auto = _auto(_deadlines(db, case_id), node.id)
+    assert len(auto) == 1 and auto[0].due == date(2026, 12, 28)
+
+    # 删除节点 → 隐藏；恢复节点 → 重新可见
+    snap = progress.get_progress(db, case_id)
+    node = _node(snap, "开庭")
+    snap = progress.remove_node(db, NodeRevisionInput(
+        case_id=case_id, node_id=node.id, expected_revision=node.revision),
+        actor="human", entry="local-web")
+    assert _auto(_deadlines(db, case_id), node.id) == []
+    node = _node(snap, "开庭")
+    progress.restore_node(db, NodeRevisionInput(
+        case_id=case_id, node_id=node.id, expected_revision=node.revision),
+        actor="human", entry="local-web")
+    assert len(_auto(_deadlines(db, case_id), node.id)) == 1
+
+
+def test_agent_pending_change_does_not_touch_formal_deadlines(db):
+    """Agent 未确认的日期修改不落正式期限；确认后才写入。"""
+    case_id = create_case(db)
+    db.commit()
+    snap = _add(db, case_id, kind="stage", title="开庭")
+    node = _node(snap, "开庭")
+    snap = progress.update_node(db, UpdateNodeInput(
+        case_id=case_id, node_id=node.id, expected_revision=node.revision,
+        changes=NodeChanges(date_end=date(2026, 12, 22), sync_deadline=True)),
+        actor="agent", entry="mcp")
+    assert _deadlines(db, case_id) == []
+    change = snap.pending_changes[-1]
+
+    # 撤回 pending 不产生期限
+    progress.revert_change(db, ChangeIdInput(case_id=case_id, change_id=change.id),
+                           actor="human", entry="local-web")
+    assert _deadlines(db, case_id) == []
+
+
+def test_accept_agent_change_creates_same_node_deadline(db):
+    """确认 Agent 修改后按同一 node_id 生成正式期限。"""
+    case_id = create_case(db)
+    db.commit()
+    snap = _add(db, case_id, kind="stage", title="开庭")
+    node = _node(snap, "开庭")
+    snap = progress.update_node(db, UpdateNodeInput(
+        case_id=case_id, node_id=node.id, expected_revision=node.revision,
+        changes=NodeChanges(date_end=date(2026, 12, 22), sync_deadline=True)),
+        actor="agent", entry="mcp")
+    change = snap.pending_changes[-1]
+    progress.accept_change(db, ChangeIdInput(case_id=case_id, change_id=change.id),
+                           actor="human", entry="local-web")
+    auto = _auto(_deadlines(db, case_id), node.id)
+    assert len(auto) == 1 and auto[0].due == date(2026, 12, 22)
+
+
+def test_revert_accepted_change_hides_auto_deadline(db):
+    """撤回已确认变更：自动期限随节点状态隐藏，手工期限不受影响。"""
+    case_id = create_case(db)
+    db.commit()
+    _schedule(db, case_id, [("手工期限", "2026-12-10")])
+    snap = _add(db, case_id, kind="stage", title="开庭")
+    node = _node(snap, "开庭")
+    snap = progress.update_node(db, UpdateNodeInput(
+        case_id=case_id, node_id=node.id, expected_revision=node.revision,
+        changes=NodeChanges(date_end=date(2026, 12, 22), sync_deadline=True)),
+        actor="agent", entry="mcp")
+    change = snap.pending_changes[-1]
+    progress.accept_change(db, ChangeIdInput(case_id=case_id, change_id=change.id),
+                           actor="human", entry="local-web")
+    assert len(_auto(_deadlines(db, case_id), node.id)) == 1
+    progress.revert_change(db, ChangeIdInput(case_id=case_id, change_id=change.id),
+                           actor="human", entry="local-web")
+    deadlines = _deadlines(db, case_id)
+    assert _auto(deadlines, node.id) == []
+    assert len(_manual(deadlines, "手工期限")) == 1
+
+
+def test_schedule_save_keeps_auto_link_and_hidden_entries(db):
+    """整份清单保存：自动条目保留 node_id 关联，隐藏条目不被前端清掉。"""
+    from legal_workbench import cases as cases_service
+    from legal_workbench.schemas import Deadline
+    case_id = create_case(db)
+    db.commit()
+    snap = _add(db, case_id, kind="stage", title="开庭")
+    node = _node(snap, "开庭")
+    snap = progress.update_node(db, UpdateNodeInput(
+        case_id=case_id, node_id=node.id, expected_revision=node.revision,
+        changes=NodeChanges(date_end=date(2026, 12, 22), sync_deadline=True)),
+        actor="human", entry="local-web")
+    # 另建一个已删除节点，制造隐藏镜像
+    snap = _add(db, case_id, kind="stage", title="取消的开庭")
+    gone = _node(snap, "取消的开庭")
+    snap = progress.update_node(db, UpdateNodeInput(
+        case_id=case_id, node_id=gone.id, expected_revision=gone.revision,
+        changes=NodeChanges(date_end=date(2026, 12, 30), sync_deadline=True)),
+        actor="human", entry="local-web")
+    gone = _node(snap, "取消的开庭")
+    progress.remove_node(db, NodeRevisionInput(
+        case_id=case_id, node_id=gone.id, expected_revision=gone.revision),
+        actor="human", entry="local-web")
+
+    visible = _deadlines(db, case_id)
+    assert [d.title for d in visible] == ["开庭"]
+    # 前端把可见条目原样回传，另加一条手工期限
+    payload = list(visible)
+    payload.append(Deadline(title="手工新增", due=date(2026, 12, 31), kind="external"))
+    ov = cases_service.get_case(db, case_id)
+    cases_service.update_schedule(db, cases_service.CaseScheduleInput(
+        case_id=case_id, expected_revision=ov.revision, deadlines=payload))
+
+    after = _deadlines(db, case_id)
+    auto = _auto(after, node.id)
+    assert len(auto) == 1 and auto[0].due == date(2026, 12, 22)
+    assert len(_manual(after, "手工新增")) == 1
+    # 隐藏镜像仍在库里，未被整份保存清掉（恢复时可用）
+    from legal_workbench import models
+    raw = db.get(models.Case, case_id).deadlines
+    hidden = [item for item in raw if item.get("hidden")]
+    assert [item["node_id"] for item in hidden] == [str(gone.id)]
+
+
+def test_schedule_save_rejects_foreign_node_link(db):
+    """整份保存中伪造/跨案的 node_id 关联落为手工条目，不接管别人的自动期限。"""
+    from legal_workbench import cases as cases_service
+    from legal_workbench.schemas import Deadline
+    a = create_case(db, "TEST-ONLY A")
+    b = create_case(db, "TEST-ONLY B")
+    db.commit()
+    snap = _add(db, a, kind="stage", title="A 阶段")
+    node_a = _node(snap, "A 阶段")
+    progress.update_node(db, UpdateNodeInput(
+        case_id=a, node_id=node_a.id, expected_revision=node_a.revision,
+        changes=NodeChanges(date_end=date(2026, 12, 22), sync_deadline=True)),
+        actor="human", entry="local-web")
+    ov = cases_service.get_case(db, b)
+    cases_service.update_schedule(db, cases_service.CaseScheduleInput(
+        case_id=b, expected_revision=ov.revision,
+        deadlines=[Deadline(title="伪造", due=date(2026, 12, 22), kind="internal",
+                            node_id=node_a.id)]))
+    forged = [d for d in _deadlines(db, b) if d.title == "伪造"]
+    assert len(forged) == 1 and forged[0].node_id is None
+    # A 的自动条目未被改写
+    assert len(_auto(_deadlines(db, a), node_a.id)) == 1

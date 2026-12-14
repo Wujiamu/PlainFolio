@@ -12,7 +12,7 @@ import { materialsApi, tableImportApi } from '../api/endpoints';
 import type {
   MaterialSummary, Schemas, TableCommitOut, TableCompileOut, TablePreviewOut,
 } from '../api/endpoints';
-import { guardComposition, useCompositionGuard } from './GraphDialogs';
+import { useCompositionGuard } from './GraphDialogs';
 import { entityKindLabel, relationKindLabel } from './rules';
 import type { GraphRules } from './types';
 

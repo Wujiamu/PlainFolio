@@ -9,7 +9,7 @@ import type { FormEvent } from 'react';
 import { describeError } from '../api/client';
 import { graphApi, graphAssistApi } from '../api/endpoints';
 import type { GraphWorkspaceOut, Schemas, SegmentHintsOut } from '../api/endpoints';
-import { guardComposition, useCompositionGuard } from '../graph/GraphDialogs';
+import { useCompositionGuard } from '../graph/GraphDialogs';
 import { mapRules } from '../graph/httpExecutor';
 import type { Credibility, GraphRules } from '../graph/types';
 

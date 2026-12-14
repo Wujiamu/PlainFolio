@@ -19,6 +19,9 @@ vi.mock('../api/endpoints', async () => {
     checklistsApi: {
       ...actual.checklistsApi,
       list: vi.fn().mockResolvedValue({ checklists: [], templates: [] }),
+      init: vi.fn(),
+      updateItem: vi.fn(),
+      removeItem: vi.fn(),
     },
     materialsApi: { ...actual.materialsApi, list: vi.fn() },
     progressApi: {
@@ -35,7 +38,8 @@ vi.mock('react-router', async () => {
 });
 
 import { MemoryRouter } from 'react-router';
-import { casesApi, materialsApi, progressApi } from '../api/endpoints';
+import { EnabledModulesProvider } from '../modules';
+import { casesApi, checklistsApi, materialsApi, progressApi } from '../api/endpoints';
 import { buildLitigationFixture } from './fixtures';
 import { defaultRules } from './rules';
 import CaseProgressPage from './CaseProgressPage';
@@ -54,8 +58,10 @@ function pageOf(offset: number, limit: number) {
   };
 }
 
-function setup(overview: Record<string, unknown> = {}) {
+function setup(overview: Record<string, unknown> = {},
+               prepare?: (executor: ReturnType<typeof buildLitigationFixture>) => void) {
   const executor = buildLitigationFixture();
+  prepare?.(executor);
   const snapshot = executor.getSnapshot();
   vi.mocked(casesApi.overview).mockResolvedValue({
     title: 'TEST-ONLY 案件', revision: 0, archived_at: null, ...overview } as never);
@@ -63,7 +69,11 @@ function setup(overview: Record<string, unknown> = {}) {
   vi.mocked(progressApi.snapshot).mockResolvedValue(snapshot as never);
   vi.mocked(progressApi.seqs).mockResolvedValue({ seqs: { progress: snapshot.seq } } as never);
   vi.mocked(progressApi.link).mockResolvedValue(snapshot as never);
-  render(<MemoryRouter><CaseProgressPage /></MemoryRouter>);
+  render(
+    <EnabledModulesProvider initial={['core', 'progress']}>
+      <MemoryRouter><CaseProgressPage /></MemoryRouter>
+    </EnabledModulesProvider>,
+  );
   return { executor, snapshot };
 }
 
@@ -182,6 +192,83 @@ describe('CaseProgressPage · 结案归档（树外按钮）', () => {
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '确认归档' }));
     await waitFor(() => expect(casesApi.archive).toHaveBeenLastCalledWith('case-1', 9));
     expect(await screen.findByText(/案件已归档（2026-11-20）/)).toBeTruthy();
+  });
+});
+
+describe('CaseProgressPage · 阶段核查清单节点与材料（0.1.1 复审）', () => {
+  const templates = [{
+    stage_key: 'hearing', title: '一审开庭核查清单', keywords: ['开庭'],
+    items: [{ title: '开庭传票与时间、地点确认', required: true }],
+  }];
+
+  beforeEach(() => {
+    vi.mocked(materialsApi.list).mockReset();
+    vi.mocked(materialsApi.list).mockResolvedValue(
+      { items: [], offset: 0, limit: 200, total: 0 } as never);
+    vi.mocked(checklistsApi.list).mockResolvedValue(
+      { checklists: [], templates } as never);
+    vi.mocked(checklistsApi.init).mockReset();
+    vi.mocked(checklistsApi.init).mockResolvedValue({
+      id: 'cl-1', case_id: 'case-1', progress_node_id: null, stage_key: 'hearing',
+      title: '一审开庭核查清单', due_date: null, revision: 0, removed_at: null,
+      created_at: '2026-12-03T00:00:00Z', updated_at: '2026-12-03T00:00:00Z', items: [],
+    } as never);
+  });
+
+  it('节点下拉只列有日期的活动节点，并带入网页明确选中的节点', async () => {
+    const { snapshot } = setup({}, (executor) => {
+      const result = executor.human({
+        type: 'add_node', parent_id: null, kind: 'stage', title: 'TEST-ONLY 开庭日',
+        date_end: '2026-12-20',
+      });
+      if (!result.ok) throw new Error('fixture failed');
+    });
+    const target = snapshot.nodes.find((n) => n.title === 'TEST-ONLY 开庭日')!;
+    const item = await screen.findByRole('treeitem', { name: /TEST-ONLY 开庭日/ });
+    fireEvent.click(item.querySelector('.node-btn') as HTMLElement);
+
+    const select = await screen.findByLabelText('关联进度节点') as HTMLSelectElement;
+    await waitFor(() => expect(select.value).toBe(target.id));
+    const labels = Array.from(select.options).map((option) => option.textContent ?? '');
+    expect(labels.some((text) => text.includes('TEST-ONLY 开庭日'))).toBe(true);
+    // 无日期节点（如「立案」）不可选，避免创建借不到期限的清单。
+    expect(labels.some((text) => text.includes('立案'))).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: '初始化核查清单' }));
+    await waitFor(() => expect(checklistsApi.init).toHaveBeenCalledWith('case-1',
+      expect.objectContaining({ stage_key: 'hearing', progress_node_id: target.id })));
+  });
+
+  it('清单关联材料复用进度页分页，可加载到第 201 项', async () => {
+    vi.mocked(materialsApi.list).mockImplementation(((_case: string,
+      params: { offset: number; limit: number }) => Promise.resolve(pageOf(params.offset, params.limit))) as never);
+    setup();
+    const more = await screen.findByRole('button', { name: '加载更多' });
+    expect(materialsApi.list).toHaveBeenCalledWith('case-1', { offset: 0, limit: 200 });
+    fireEvent.click(more);
+    await waitFor(() => expect(materialsApi.list).toHaveBeenCalledWith(
+      'case-1', { offset: 200, limit: 200 }));
+  });
+
+  it('progress 关闭时不请求清单与告警，也不渲染面板', async () => {
+    vi.mocked(casesApi.alerts).mockClear();
+    vi.mocked(checklistsApi.list).mockClear();
+    const executor = buildLitigationFixture();
+    const snapshot = executor.getSnapshot();
+    vi.mocked(casesApi.overview).mockResolvedValue({
+      title: 'TEST-ONLY 案件', revision: 0, archived_at: null } as never);
+    vi.mocked(progressApi.rules).mockResolvedValue({ rules: defaultRules } as never);
+    vi.mocked(progressApi.snapshot).mockResolvedValue(snapshot as never);
+    vi.mocked(progressApi.seqs).mockResolvedValue({ seqs: { progress: snapshot.seq } } as never);
+    render(
+      <EnabledModulesProvider initial={['core']}>
+        <MemoryRouter><CaseProgressPage /></MemoryRouter>
+      </EnabledModulesProvider>,
+    );
+    await screen.findByRole('treeitem', { name: /庭前程序/ });
+    expect(checklistsApi.list).not.toHaveBeenCalled();
+    expect(casesApi.alerts).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText('阶段兜底文件核查清单')).toBeNull();
   });
 });
 

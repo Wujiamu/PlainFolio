@@ -18,6 +18,8 @@ import { useSearchParams } from 'react-router';
 
 type Mode = 'literal' | 'identifier' | 'amount' | 'date';
 type Scope = 'originals' | 'working' | 'analysis';
+/** Submitted search criteria; paging must reuse these, never the live form. */
+type Criteria = { query: string; mode: Mode; scope: Scope; currency: string };
 
 const MODE_LABEL: Record<Mode, string> = {
   literal: '字面', identifier: '编号', amount: '金额', date: '日期',
@@ -53,6 +55,14 @@ export function SearchPage({ caseId, onOpenAnalysis, sourceRevision, archived = 
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState<SearchHit | null>(null);
   const controller = useRef<AbortController | null>(null);
+  // The criteria that produced the result on screen.  Paging reuses this
+  // snapshot, so editing the form without submitting never leaks those edits
+  // into "next page"; a fresh submit replaces the snapshot and starts at 0.
+  const submittedRef = useRef<Criteria | null>(null);
+  const lastOffset = useRef(0);
+  // A monotonically increasing token: only the response matching the latest
+  // request may touch state, so a slow earlier response cannot restore itself.
+  const requestSeq = useRef(0);
   // The chosen source is part of the URL, not only of component state: a reload
   // or a shared link has to reopen the same excerpt, and copying a reference
   // has to produce something the other side can open.
@@ -60,26 +70,44 @@ export function SearchPage({ caseId, onOpenAnalysis, sourceRevision, archived = 
   const deepLinkedRef = searchParams.get('ref');
   const activeRef = deepLinkedRef;
 
-  const run = useCallback(async (offset = 0) => {
-    if (!query.trim()) return;
+  const run = useCallback(async (criteria: Criteria, offset = 0) => {
+    if (!criteria.query.trim()) return;
+    lastOffset.current = offset;
     controller.current?.abort();
     const next = new AbortController();
     controller.current = next;
+    const seq = requestSeq.current + 1;
+    requestSeq.current = seq;
     setBusy(true);
     setError(null);
     try {
       const payload = await searchApi.search(caseId, {
-        query: query.trim(), mode, scope,
-        currency: mode === 'amount' ? currency : undefined,
+        query: criteria.query.trim(), mode: criteria.mode, scope: criteria.scope,
+        currency: criteria.mode === 'amount' ? criteria.currency : undefined,
         offset, limit: 20,
       }, next.signal);
-      if (!next.signal.aborted) setResult(payload);
+      if (seq !== requestSeq.current || next.signal.aborted) return;
+      setResult(payload);
     } catch (cause) {
-      if (!next.signal.aborted) setError(describeError(cause));
+      if (seq !== requestSeq.current || next.signal.aborted) return;
+      setError(describeError(cause));
     } finally {
-      if (!next.signal.aborted) setBusy(false);
+      if (seq === requestSeq.current && !next.signal.aborted) setBusy(false);
     }
-  }, [caseId, query, mode, scope, currency]);
+  }, [caseId]);
+
+  const submit = useCallback(() => {
+    const criteria: Criteria = { query, mode, scope, currency };
+    if (!criteria.query.trim()) return;
+    submittedRef.current = criteria;
+    setResult(null);
+    setSelected(null);
+    void run(criteria, 0);
+  }, [run, query, mode, scope, currency]);
+
+  function loadPage(offset: number) {
+    if (submittedRef.current) void run(submittedRef.current, offset);
+  }
 
   useEffect(() => () => controller.current?.abort(), []);
 
@@ -88,7 +116,7 @@ export function SearchPage({ caseId, onOpenAnalysis, sourceRevision, archived = 
       <search aria-label="案内检索">
         <form className="search-form" method="post" onSubmit={(event) => {
           event.preventDefault();
-          if (!busy) void run();
+          if (!busy) submit();
         }}>
           <div className="search-form-query">
             <Field label="检索词" controlId={`${searchId}-query`}>
@@ -133,7 +161,7 @@ export function SearchPage({ caseId, onOpenAnalysis, sourceRevision, archived = 
         </form>
       </search>
 
-      {error ? <ErrorState message={error} onRetry={() => void run()} /> : null}
+      {error ? <ErrorState message={error} onRetry={() => loadPage(lastOffset.current)} /> : null}
 
       <div className="search-columns">
       {result ? (
@@ -168,12 +196,12 @@ export function SearchPage({ caseId, onOpenAnalysis, sourceRevision, archived = 
           )}
           {result.total > result.limit ? (
             <div style={{ display: 'flex', gap: spacing.sm, marginTop: spacing.md }}>
-              <Button variant="quiet" disabled={result.offset === 0}
-                      onClick={() => void run(Math.max(0, result.offset - result.limit))}>
+              <Button variant="quiet" disabled={busy || result.offset === 0}
+                      onClick={() => loadPage(Math.max(0, result.offset - result.limit))}>
                 上一页
               </Button>
-              <Button variant="quiet" disabled={result.offset + result.limit >= result.total}
-                      onClick={() => void run(result.offset + result.limit)}>下一页</Button>
+              <Button variant="quiet" disabled={busy || result.offset + result.limit >= result.total}
+                      onClick={() => loadPage(result.offset + result.limit)}>下一页</Button>
             </div>
           ) : null}
         </div>
@@ -364,41 +392,63 @@ export function AnalysisPanel({ caseId, focus, archived = false, onFocusConsumed
   archived?: boolean;
   onFocusConsumed: () => void;
 }) {
+  const pageSize = 50;
   const [items, setItems] = useState<AnalysisSummary[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [offset, setOffset] = useState(0);
+  const [total, setTotal] = useState(0);
+  const [reload, setReload] = useState(0);
+  const [listError, setListError] = useState<string | null>(null);
   const [content, setContent] = useState<AnalysisVersionOutput | null>(null);
-
-  const load = useCallback((signal?: AbortSignal) => {
-    analysisApi.list(caseId, 0, 50, signal)
-      .then((page) => setItems(page.items))
-      .catch((cause: unknown) => {
-        if (cause instanceof DOMException && cause.name === 'AbortError') return;
-        setError(describeError(cause));
-      });
-  }, [caseId]);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [opening, setOpening] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
+  const detailRequest = useRef<AbortController | null>(null);
+  const detailTarget = useRef<{ analysisId: string; versionId: string } | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
-    load(controller.signal);
+    setListError(null);
+    analysisApi.list(caseId, offset, pageSize, controller.signal)
+      .then((page) => {
+        if (controller.signal.aborted) return;
+        setItems(page.items);
+        setTotal(page.total);
+      })
+      .catch((cause: unknown) => {
+        if (!controller.signal.aborted) setListError(describeError(cause));
+      });
     return () => controller.abort();
-  }, [load]);
+  }, [caseId, offset, reload]);
 
+  const open = useCallback(async (analysisId: string, versionId: string) => {
+    detailRequest.current?.abort();
+    const controller = new AbortController();
+    detailRequest.current = controller;
+    detailTarget.current = { analysisId, versionId };
+    setContent(null);
+    setDetailError(null);
+    setReviewing(false);
+    setOpening(true);
+    try {
+      const payload = await analysisApi.version(caseId, analysisId, versionId, controller.signal);
+      if (!controller.signal.aborted) setContent(payload);
+    } catch (cause) {
+      if (!controller.signal.aborted) setDetailError(describeError(cause));
+    } finally {
+      if (!controller.signal.aborted) setOpening(false);
+    }
+  }, [caseId]);
+
+  useEffect(() => () => detailRequest.current?.abort(), [caseId]);
   useEffect(() => {
     if (!focus) return;
-    analysisApi.version(caseId, focus.analysisId, focus.versionId)
-      .then((payload) => setContent({ ...payload, analysis_id: focus.analysisId,
-                                      version_id: focus.versionId }))
-      .catch((cause: unknown) => setError(describeError(cause)));
+    void open(focus.analysisId, focus.versionId);
     onFocusConsumed();
-  }, [caseId, focus, onFocusConsumed]);
+  }, [focus, open, onFocusConsumed]);
 
-  async function open(analysisId: string, versionId: string) {
-    try {
-      const payload = await analysisApi.version(caseId, analysisId, versionId);
-      setContent({ ...payload, analysis_id: analysisId, version_id: versionId });
-    } catch (cause) {
-      setError(describeError(cause));
-    }
+  function changePage(next: number) {
+    setItems(null);
+    setOffset(next);
   }
 
   return (
@@ -406,8 +456,8 @@ export function AnalysisPanel({ caseId, focus, archived = false, onFocusConsumed
       <h3 style={{ fontSize: 13, color: palette.textMuted, margin: `0 0 ${spacing.sm}px` }}>
         分析成果
       </h3>
-      {error ? <ErrorState message={error} onRetry={() => load()} /> : null}
-      {items === null ? <LoadingState /> : items.length === 0 ? (
+      {listError ? <ErrorState message={listError} onRetry={() => setReload((count) => count + 1)} /> : null}
+      {items === null ? (listError ? null : <LoadingState />) : items.length === 0 ? (
         <EmptyState title="还没有分析成果" detail="检索结果可另存为分析，或由 Agent 通过 MCP 写入。" />
       ) : (
         <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
@@ -428,6 +478,19 @@ export function AnalysisPanel({ caseId, focus, archived = false, onFocusConsumed
           ))}
         </ul>
       )}
+      {total > pageSize ? (
+        <div style={{ display: 'flex', gap: spacing.sm, marginTop: spacing.md }}>
+          <Button variant="quiet" disabled={!items || offset === 0}
+                  onClick={() => changePage(Math.max(0, offset - pageSize))}>上一页</Button>
+          <Button variant="quiet" disabled={!items || offset + pageSize >= total}
+                  onClick={() => changePage(offset + pageSize)}>下一页</Button>
+        </div>
+      ) : null}
+      {opening ? <LoadingState label="正在读取分析…" /> : null}
+      {detailError ? <ErrorState message={detailError} onRetry={() => {
+        const target = detailTarget.current;
+        if (target) void open(target.analysisId, target.versionId);
+      }} /> : null}
 
       {content ? (
         <article style={{ marginTop: spacing.md, border: `1px solid ${palette.border}`,
@@ -441,10 +504,10 @@ export function AnalysisPanel({ caseId, focus, archived = false, onFocusConsumed
           <pre style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', font: 'inherit',
                         fontSize: 13, lineHeight: 1.8, margin: 0 }}>{content.content}</pre>
           <div style={{ display: 'flex', gap: spacing.sm, marginTop: spacing.md }}>
-            <Button variant="quiet" disabled={archived} onClick={() => void review(content, 'approved')}>
+            <Button variant="quiet" disabled={archived || reviewing} onClick={() => void review(content, 'approved')}>
               标记通过
             </Button>
-            <Button variant="quiet" disabled={archived} onClick={() => void review(content, 'rejected')}>
+            <Button variant="quiet" disabled={archived || reviewing} onClick={() => void review(content, 'rejected')}>
               标记驳回
             </Button>
           </div>
@@ -454,14 +517,26 @@ export function AnalysisPanel({ caseId, focus, archived = false, onFocusConsumed
   );
 
   async function review(target: typeof content, status: 'approved' | 'rejected') {
-    if (!target || archived) return;
+    const controller = detailRequest.current;
+    if (!target || archived || !controller || reviewing) return;
+    setReviewing(true);
+    setDetailError(null);
     try {
-      const revision = items?.find((item) => item.analysis_id === target.analysis_id)?.revision ?? 0;
-      await analysisApi.review(caseId, target.analysis_id, target.version_id, revision, status);
-      setContent({ ...target, review_status: status });
-      load();
+      const result = await analysisApi.review(caseId, target.analysis_id, target.version_id,
+                                              target.revision, status);
+      setReload((count) => count + 1);
+      if (!controller.signal.aborted) {
+        setContent({ ...target, review_status: result.review_status, revision: result.revision });
+      } else {
+        const current = detailTarget.current;
+        if (current?.analysisId === target.analysis_id && !detailRequest.current?.signal.aborted) {
+          void open(current.analysisId, current.versionId);
+        }
+      }
     } catch (cause) {
-      setError(describeError(cause));
+      if (!controller.signal.aborted) setDetailError(describeError(cause));
+    } finally {
+      if (!controller.signal.aborted) setReviewing(false);
     }
   }
 }

@@ -21,7 +21,7 @@ import importlib.metadata
 import sys
 import uuid
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
 from plainfolio_dossier import builder as _builder
@@ -48,7 +48,7 @@ from plainfolio_dossier.errors import DossierError
 from plainfolio_dossier.models import BindingSpec, CaseMeta, DossierSpec, GroupSpec, ItemSpec
 from sqlalchemy.orm import Session
 
-from . import cases, evidence_catalog, models
+from . import cases, evidence_catalog, file_format, models
 from .errors import ErrorCode, WorkbenchError
 from .storage import Storage
 
@@ -139,7 +139,7 @@ def _snapshot_binding(
         relative_path=stored.relative_path,
         sha256=stored.sha256,
         size=stored.size,
-        ext=PurePosixPath(stored.relative_path).suffix.lower(),
+        ext=file_format.version_suffix(session, version, stored),
     )
 
 

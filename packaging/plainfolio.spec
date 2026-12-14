@@ -44,6 +44,7 @@ datas = [
     (str(REPO_ROOT / "backend" / "migrations"), "backend/migrations"),
     (str(REPO_ROOT / "backend" / "alembic.ini"), "backend"),
     (str(REPO_ROOT / "plugins" / "plainfolio"), "plugins/plainfolio"),
+    (str(REPO_ROOT / "packages" / "plainfolio-dossier" / "src" / "plainfolio_dossier" / "fonts"), "plainfolio_dossier/fonts"),
 ]
 binaries = []
 

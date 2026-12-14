@@ -10,6 +10,11 @@ const SCOPE_LABELS: Record<CoverageItemOut['read_scope'], string> = {
   parse_error: '解析异常',
 };
 
+const VERSION_KIND_LABELS: Record<NonNullable<CoverageItemOut['file_version_kind']>, string> = {
+  original: '原件',
+  working: '工作副本',
+};
+
 export function AnalysisCoveragePanel({
   caseId,
   analysisId,
@@ -23,12 +28,27 @@ export function AnalysisCoveragePanel({
   const [error, setError] = useState('');
 
   useEffect(() => {
+    let cancelled = false;
     const controller = new AbortController();
+    // 切换版本时先撤下上一版底稿，旧回包不得写回当前版本。
+    setLedger(null);
     setError('');
     analysisApi.coverage(caseId, analysisId, versionId, controller.signal)
-      .then((data) => { if (!controller.signal.aborted) setLedger(data); })
-      .catch((cause) => { if (!controller.signal.aborted) setError(describeError(cause)); });
-    return () => controller.abort();
+      .then((data) => {
+        if (cancelled) return;
+        if (data.analysis_version_id !== versionId) {
+          setLedger(null);
+          setError('覆盖度底稿与当前版本不一致，请刷新后重试。');
+          return;
+        }
+        setLedger(data);
+      })
+      .catch((cause) => {
+        if (cancelled) return;
+        setLedger(null);
+        setError(describeError(cause));
+      });
+    return () => { cancelled = true; controller.abort(); };
   }, [caseId, analysisId, versionId]);
 
   if (error) {
@@ -64,7 +84,14 @@ export function AnalysisCoveragePanel({
           <tbody>
             {ledger.items.map((item) => (
               <tr key={item.id} className={`scope-${item.read_scope}`}>
-                <td>{item.material_title}</td>
+                <td>
+                  <span>{item.material_title}</span>
+                  {item.file_version_kind && (
+                    <span className="coverage-version-kind muted">
+                      （{VERSION_KIND_LABELS[item.file_version_kind]}）
+                    </span>
+                  )}
+                </td>
                 <td>{SCOPE_LABELS[item.read_scope]}</td>
                 <td>{item.pages_read.length > 0 ? item.pages_read.join(', ') : '—'}</td>
                 <td>{item.total_pages ?? '—'}</td>

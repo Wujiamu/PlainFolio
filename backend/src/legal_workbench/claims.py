@@ -680,19 +680,38 @@ def _request_fingerprint(command: str, actor: str, payload: dict[str, Any]) -> s
 
 
 def _replay_or_conflict(session: Session, case_id: uuid.UUID, request_key: str,
-                        command: str, actor: str, payload: dict[str, Any]) -> models.ClaimChange | None:
+                        command: str, actor: str, payload: dict[str, Any], *,
+                        legacy_payload: dict[str, Any] | None = None) -> models.ClaimChange | None:
     """Return the original change for an identical replay; conflict otherwise."""
     replay = _replay_change(session, case_id, request_key)
     if replay is None:
         return None
     expected = _request_fingerprint(command, actor, payload)
     stored = replay.request_fingerprint
-    if replay.command != command or replay.actor != actor or stored != expected:
+    same_payload = stored == expected
+    if not same_payload and legacy_payload and stored == _request_fingerprint(command, actor, legacy_payload):
+        same_payload = _legacy_null_fields_match(replay, payload["changes"])
+    if replay.command != command or replay.actor != actor or not same_payload:
         raise _err(ErrorCode.CONFLICT,
                    "该 request_key 已用于另一次提交（命令、来源或内容不同）",
                    request_key=request_key, change_id=str(replay.id),
                    stored_command=replay.command, stored_actor=replay.actor)
     return replay
+
+
+def _legacy_null_fields_match(change: models.ClaimChange, patch: dict[str, Any]) -> bool:
+    before = change.diff[0]["before"]
+    after = change.diff[0]["after"]
+    nullable_text = ("note",) if change.command == "update_group" else ("calc_note",)
+    for field in nullable_text:
+        expected = _optional_text(patch[field], field) if field in patch else before[field]
+        if after[field] != expected:
+            return False
+    if change.command == "update_item":
+        sources = ("segment_id", "material_id", "annotation_id")
+        expected = patch if any(field in patch for field in sources) else before
+        return all(after[field] == expected.get(field) for field in sources)
+    return True
 
 
 def _require_agent_key(actor: str, request_key: str | None) -> None:
@@ -777,27 +796,35 @@ def _apply_group_snapshot(row: models.ClaimGroup, snapshot: dict[str, Any]) -> N
     row.note = snapshot["note"]
 
 
-def _sourced_currency(session: Session, case_id: uuid.UUID,
-                      item_ids: list[uuid.UUID]) -> set[str]:
-    """Currencies that a group's *existing* sources state explicitly.
-
-    A claim item that cites a segment inherits that number's currency from the
-    exact value that produced it.  Relabelling the group would silently
-    re-denominate the amount (100 CNY → 100 USD) while the provenance still
-    points at "人民币…", so such a group may not change currency.
-    """
-    if not item_ids:
-        return set()
+def _check_amount_currency(session: Session, case_id: uuid.UUID, segment_id: uuid.UUID | None,
+                           amount_cents: int, currency: str, *, fx_note: str | None = None,
+                           error_code: ErrorCode = ErrorCode.INVALID_INPUT) -> None:
+    if segment_id is None:
+        return
     rows = session.execute(
-        select(models.ExactValue.currency)
-        .join(models.Segment, models.Segment.id == models.ExactValue.segment_id)
-        .join(models.ClaimItem, models.ClaimItem.segment_id == models.Segment.id)
-        .where(models.ClaimItem.case_id == case_id,
-               models.ClaimItem.id.in_(item_ids),
+        select(models.ExactValue.amount_value, models.ExactValue.currency)
+        .where(models.ExactValue.case_id == case_id, models.ExactValue.segment_id == segment_id,
                models.ExactValue.kind == "amount",
+               models.ExactValue.amount_value.is_not(None),
                models.ExactValue.currency.is_not(None))
-    ).scalars().all()
-    return {row.upper() for row in rows}
+    ).all()
+    same_amount = {code.upper() for value, code in rows if abs(value) * 100 == amount_cents}
+    currencies = {code.upper() for _, code in rows}
+    explicit = same_amount or (currencies if len(currencies) == 1 else set())
+    if not explicit or currency in explicit:
+        return
+    note = (fx_note or "").upper()
+    if ("汇率" in note or "换算" in note) and currency in note and any(code in note for code in explicit):
+        return
+    raise _err(error_code, "金额出处的币种与分组币种不一致",
+               segment_id=str(segment_id), currency=currency, sourced_currencies=sorted(explicit))
+
+
+def _check_group_currency(session: Session, group: models.ClaimGroup, currency: str,
+                          error_code: ErrorCode = ErrorCode.INVALID_INPUT) -> None:
+    for item in _active_items(session, group.case_id, group.id):
+        _check_amount_currency(session, group.case_id, item.segment_id, item.amount_cents,
+                               currency, error_code=error_code)
 
 
 def update_group(session: Session, payload: UpdateClaimGroupInput, *, actor: str,
@@ -806,9 +833,10 @@ def update_group(session: Session, payload: UpdateClaimGroupInput, *, actor: str
     _require_agent_key(actor, payload.request_key)
     fingerprint = None
     if payload.request_key:
-        request_payload = payload.model_dump(mode="json", exclude={"case_id"})
+        legacy_payload = payload.model_dump(mode="json", exclude={"case_id"})
+        request_payload = {**legacy_payload, "changes": payload.changes.model_dump(mode="json", exclude_unset=True)}
         replay = _replay_or_conflict(session, payload.case_id, payload.request_key,
-                                     "update_group", actor, request_payload)
+                                     "update_group", actor, request_payload, legacy_payload=legacy_payload)
         if replay is not None:
             snapshot = get_claims(session, payload.case_id)
             snapshot.last_change_id = replay.id
@@ -823,14 +851,7 @@ def update_group(session: Session, payload: UpdateClaimGroupInput, *, actor: str
     before_rev = row.revision
     after = _group_after_dict(row, payload.changes)
     if after["currency"] != before["currency"]:
-        active_items = _active_items(session, payload.case_id, row.id)
-        explicit = _sourced_currency(session, payload.case_id,
-                                     [item.id for item in active_items])
-        if explicit and after["currency"] not in explicit:
-            raise _err(ErrorCode.INVALID_INPUT,
-                       "该分组已有带明确币种的出处，不能直接改币种；"
-                       "请先移除或改写这些金额项的出处",
-                       currency=after["currency"], sourced_currencies=sorted(explicit))
+        _check_group_currency(session, row, after["currency"])
     timestamp = _now()
     if actor == "human":
         _apply_group_snapshot(row, after)
@@ -956,6 +977,8 @@ def _stage_or_add_item(session: Session, payload: AddClaimItemInput, *, actor: s
         raise _err(ErrorCode.INVALID_INPUT, "分组已删除")
     _validate_source(session, payload.case_id, payload.segment_id, payload.material_id,
                      payload.annotation_id)
+    _check_amount_currency(session, payload.case_id, payload.segment_id, payload.amount_cents,
+                           group.currency, fx_note=payload.calc_note if actor == "human" else None)
     timestamp = _now()
     row = models.ClaimItem(
         id=uuid.uuid4(), case_id=payload.case_id, group_id=group.id,
@@ -1027,9 +1050,10 @@ def update_item(session: Session, payload: UpdateClaimItemInput, *, actor: str,
     _require_agent_key(actor, payload.request_key)
     fingerprint = None
     if payload.request_key:
-        request_payload = payload.model_dump(mode="json", exclude={"case_id"})
+        legacy_payload = payload.model_dump(mode="json", exclude={"case_id"})
+        request_payload = {**legacy_payload, "changes": payload.changes.model_dump(mode="json", exclude_unset=True)}
         replay = _replay_or_conflict(session, payload.case_id, payload.request_key,
-                                     "update_item", actor, request_payload)
+                                     "update_item", actor, request_payload, legacy_payload=legacy_payload)
         if replay is not None:
             snapshot = get_claims(session, payload.case_id)
             snapshot.last_change_id = replay.id
@@ -1046,6 +1070,11 @@ def update_item(session: Session, payload: UpdateClaimItemInput, *, actor: str,
     before = _item_dict(row)
     before_rev = row.revision
     after = _item_after_dict(session, row, payload.changes)
+    if any(before[key] != after[key] for key in ("segment_id", "amount_cents", "calc_note")):
+        _check_amount_currency(
+            session, payload.case_id, uuid.UUID(after["segment_id"]) if after["segment_id"] else None,
+            after["amount_cents"], group.currency, fx_note=after["calc_note"] if actor == "human" else None,
+        )
     timestamp = _now()
     if actor == "human":
         _apply_item_snapshot(row, after)
@@ -1209,13 +1238,7 @@ def _apply_pending_change(session: Session, change: models.ClaimChange) -> dict[
             raise _err(ErrorCode.CONFLICT, "分组已删除，无法确认", group_id=str(row.id))
         _cas(row.revision, int(entry["before_rev"]), target="group", object_id=row.id)
         if _currency(snapshot["currency"]) != row.currency:
-            explicit = _sourced_currency(
-                session, change.case_id,
-                [item.id for item in _active_items(session, change.case_id, row.id)])
-            if explicit and _currency(snapshot["currency"]) not in explicit:
-                raise _err(ErrorCode.CONFLICT,
-                           "分组已有带明确币种的出处，确认会改变这些金额的含义",
-                           group_id=str(row.id), sourced_currencies=sorted(explicit))
+            _check_group_currency(session, row, _currency(snapshot["currency"]), ErrorCode.CONFLICT)
         before = _group_dict(row)
         before_rev = row.revision
         _apply_group_snapshot(row, snapshot)
@@ -1239,6 +1262,8 @@ def _apply_pending_change(session: Session, change: models.ClaimChange) -> dict[
         annotation_id = (uuid.UUID(snapshot["annotation_id"])
                          if snapshot["annotation_id"] else None)
         _validate_source(session, change.case_id, segment_id, material_id, annotation_id)
+        _check_amount_currency(session, change.case_id, segment_id, int(snapshot["amount_cents"]),
+                               group.currency, error_code=ErrorCode.CONFLICT)
         row = models.ClaimItem(
             id=object_id, case_id=change.case_id, group_id=group.id,
             title=snapshot["title"], category=snapshot["category"],
@@ -1266,6 +1291,11 @@ def _apply_pending_change(session: Session, change: models.ClaimChange) -> dict[
         uuid.UUID(snapshot["material_id"]) if snapshot["material_id"] else None,
         uuid.UUID(snapshot["annotation_id"]) if snapshot["annotation_id"] else None)
     before = _item_dict(row)
+    if any(before[key] != snapshot[key] for key in ("segment_id", "amount_cents", "calc_note")):
+        _check_amount_currency(
+            session, change.case_id, uuid.UUID(snapshot["segment_id"]) if snapshot["segment_id"] else None,
+            int(snapshot["amount_cents"]), group.currency, error_code=ErrorCode.CONFLICT,
+        )
     before_rev = row.revision
     _apply_item_snapshot(row, snapshot)
     row.revision += 1
@@ -1455,21 +1485,25 @@ def get_exposure(session: Session, case_id: uuid.UUID) -> ClaimExposureOutput:
 
 def save_scenario(session: Session, payload: SaveClaimScenarioInput) -> ClaimExposureOutput:
     cases.lock_case_writable(session, payload.case_id)
-    currency = payload.currency.strip().upper()
-    if not currency:
-        raise _err(ErrorCode.INVALID_INPUT, "币种不能为空")
-
+    currency = _currency(payload.currency)
+    # 区分「未提供 note」与「显式清空」：省略时更新保留原备注，显式 null/空串才清空。
+    note_provided = "note" in payload.model_fields_set
+    note = (payload.note or "").strip() or None
     now = _now()
-    existing = session.execute(
-        select(models.ClaimScenario).where(
-            models.ClaimScenario.case_id == payload.case_id,
-            models.ClaimScenario.scenario_kind == payload.scenario_kind,
-            models.ClaimScenario.currency == currency,
-            models.ClaimScenario.removed_at.is_(None),
-        )
-    ).scalar_one_or_none()
 
-    if existing is None:
+    if payload.scenario_id is None:
+        # 首建：同案同币种同档位已有活动情景即冲突，绝不覆盖另一页面已建对象。
+        existing = session.execute(
+            select(models.ClaimScenario).where(
+                models.ClaimScenario.case_id == payload.case_id,
+                models.ClaimScenario.scenario_kind == payload.scenario_kind,
+                models.ClaimScenario.currency == currency,
+                models.ClaimScenario.removed_at.is_(None),
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            raise _err(ErrorCode.CONFLICT,
+                       "该币种档位的情景已存在，请刷新后按修订号更新")
         row = models.ClaimScenario(
             id=uuid.uuid4(),
             case_id=payload.case_id,
@@ -1477,7 +1511,7 @@ def save_scenario(session: Session, payload: SaveClaimScenarioInput) -> ClaimExp
             currency=currency,
             recovery_rate_bps=payload.recovery_rate_bps,
             litigation_cost_cents=payload.litigation_cost_cents,
-            note=(payload.note or "").strip() or None,
+            note=note,
             revision=0,
             created_at=now,
             updated_at=now,
@@ -1485,12 +1519,34 @@ def save_scenario(session: Session, payload: SaveClaimScenarioInput) -> ClaimExp
         session.add(row)
         target_id = row.id
     else:
-        existing.recovery_rate_bps = payload.recovery_rate_bps
-        existing.litigation_cost_cents = payload.litigation_cost_cents
-        existing.note = (payload.note or "").strip() or None
-        existing.revision += 1
-        existing.updated_at = now
-        target_id = existing.id
+        # 更新：先确认对象身份（id/case/币种/档位），再用 revision 做 CAS。
+        # 已删除的行不得被陈旧操作当成重建后的新对象覆盖。
+        if payload.expected_revision is None:  # 模型校验已保证成对出现
+            raise _err(ErrorCode.INVALID_INPUT, "更新情景必须提供 expected_revision")
+        row = _fresh(session, models.ClaimScenario, payload.scenario_id)
+        if row is None or row.removed_at is not None:
+            raise _err(ErrorCode.CONFLICT, "敞口情景已不存在或被删除，请刷新后重试")
+        if row.case_id != payload.case_id:
+            raise _err(ErrorCode.CASE_MISMATCH, "敞口情景不属于当前案件")
+        if row.currency != currency or row.scenario_kind != payload.scenario_kind:
+            raise _err(ErrorCode.CONFLICT, "情景的币种或档位已变化，请刷新后重试")
+        # 未提供 note 的更新保留原备注（不静默清空）；显式提供才写入。
+        values: dict[str, Any] = {
+            "recovery_rate_bps": payload.recovery_rate_bps,
+            "litigation_cost_cents": payload.litigation_cost_cents,
+            "updated_at": now,
+        }
+        if note_provided:
+            values["note"] = note
+        if not update_with_revision(
+            session,
+            models.ClaimScenario,
+            row.id,
+            payload.expected_revision,
+            **values,
+        ):
+            raise _err(ErrorCode.CONFLICT, "敞口情景已被修改，请刷新后重试")
+        target_id = row.id
 
     session.flush()
     audit.record(

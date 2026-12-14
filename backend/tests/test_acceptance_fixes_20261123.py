@@ -503,7 +503,8 @@ def test_search_m3_does_not_misextract_year_or_receipt_id_adjacent_to_currency(d
     ws.title = "对账"
     ws.append(["年度", "回单号", "币种", "金额", "说明"])
     ws.append([2025, 100001, "CNY", Decimal("50000.25"), "不误抽2025或100001"])
-    ws.append([2025, "USD", 50000, "整数年份相邻时优先50000"])
+    ws.append([2025, "USD", 51000, "错列，不能推断51000的币种"])
+    ws.append([2025, None, "USD", 50000, "金额与币种列明确"])
     buf = io.BytesIO()
     wb.save(buf)
     wb.close()
@@ -520,6 +521,7 @@ def test_search_m3_does_not_misextract_year_or_receipt_id_adjacent_to_currency(d
     assert search.search_case(db, case_id=case_id, query="100001", mode=SearchMode.IDENTIFIER).total == 1
     assert search.search_case(db, case_id=case_id, query="50000.25", mode=SearchMode.AMOUNT, currency="CNY").total == 1
     assert search.search_case(db, case_id=case_id, query="50000", mode=SearchMode.AMOUNT, currency="USD").total == 1
+    assert search.search_case(db, case_id=case_id, query="51000", mode=SearchMode.AMOUNT, currency="USD").total == 0
 
     # L4: 带公式缓存 => 的币种单元格与金额单元格可正常提取并检索
     assert search._parse_tabular_currency("=C2 => CNY") == "CNY"
@@ -528,6 +530,7 @@ def test_search_m3_does_not_misextract_year_or_receipt_id_adjacent_to_currency(d
         if "年度" in s.text
     )
     header_seg.text = "A1: =B1 => CNY\nB1: =SUM(C1:D1) => 12345.67"
+    header_seg.locator = {"type": "xlsx"}  # legacy locator without per-cell value spans
     db.flush()
     search.extract_exact_values(db, header_seg)
     assert search.search_case(db, case_id=case_id, query="12345.67", mode=SearchMode.AMOUNT, currency="CNY").total == 1

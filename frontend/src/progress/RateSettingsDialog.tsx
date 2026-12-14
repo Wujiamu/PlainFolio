@@ -25,6 +25,8 @@ export function RateSettingsDialog({
   const [currency, setCurrency] = useState('CNY');
   const [rateYuan, setRateYuan] = useState('2000');
   const [isDefault, setIsDefault] = useState(true);
+  const [editingCode, setEditingCode] = useState<string | null>(null);
+  const [position, setPosition] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -40,14 +42,47 @@ export function RateSettingsDialog({
 
   if (!open) return null;
 
+  function loadForEdit(rate: RateCategoryOut) {
+    setEditingCode(rate.code);
+    setCode(rate.code);
+    setLabel(rate.label);
+    setCurrency(rate.currency);
+    setRateYuan((rate.hourly_rate_cents / 100).toFixed(2));
+    setIsDefault(rate.is_default);
+    setPosition(rate.position);
+    setError('');
+  }
+
+  function startNew() {
+    setEditingCode(null);
+    setCode('');
+    setLabel('');
+    setCurrency('CNY');
+    setRateYuan('');
+    setIsDefault(rates.length === 0);
+    setPosition(rates.length);
+    setError('');
+  }
+
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (composing.current || busy) return;
     const trimmedCode = code.trim();
     const trimmedLabel = label.trim();
+    const normalizedCurrency = currency.trim().toUpperCase();
     const parsedYuan = Number(rateYuan);
-    if (!trimmedCode || !trimmedLabel || !Number.isFinite(parsedYuan) || parsedYuan < 0) {
-      setError('请填写有效的费率编码、名称与小时费率（非负数字）。');
+    if (!trimmedCode || !trimmedLabel || !normalizedCurrency
+        || !Number.isFinite(parsedYuan) || parsedYuan < 0) {
+      setError('请填写有效的费率编码、名称、币种与小时费率（非负数字）。');
+      return;
+    }
+    // 新建表单不允许用已存在编码静默覆盖；改名走上方“编辑”加载真实值。
+    if (editingCode === null && rates.some((rate) => rate.code === trimmedCode)) {
+      setError('该费率编码已存在，请在上方选择“编辑”后保存，避免覆盖现有费率。');
+      return;
+    }
+    if (editingCode !== null && trimmedCode !== editingCode) {
+      setError('编辑已有费率时不能修改类别编码。');
       return;
     }
     const hourlyRateCents = Math.round(parsedYuan * 100);
@@ -57,10 +92,10 @@ export function RateSettingsDialog({
       const result = await timeApi.saveRate({
         code: trimmedCode,
         label: trimmedLabel,
-        currency: currency.trim().toUpperCase() || 'CNY',
+        currency: normalizedCurrency,
         hourly_rate_cents: hourlyRateCents,
-        position: rates.length,
-        is_default: isDefault || rates.length === 0,
+        position: editingCode === null ? rates.length : position,
+        is_default: isDefault || (editingCode === null && rates.length === 0),
       });
       onSaved(result.items, requireDefaultNotice && result.has_default);
     } catch (cause) {
@@ -91,16 +126,31 @@ export function RateSettingsDialog({
               <li key={r.id}>
                 <strong>{r.label}</strong>（{r.code}）· {(r.hourly_rate_cents / 100).toFixed(2)} {r.currency}/h
                 {r.is_default ? ' · 默认' : ''}
+                {' '}
+                <button
+                  type="button"
+                  disabled={busy}
+                  aria-pressed={editingCode === r.code}
+                  aria-label={`编辑 ${r.label}（${r.code}）`}
+                  onClick={() => loadForEdit(r)}
+                >
+                  编辑
+                </button>
               </li>
             ))}
           </ul>
+        ) : null}
+        {editingCode !== null ? (
+          <p className="muted">
+            正在编辑已有费率 {editingCode}：改名不会改动币种、金额、默认状态与排序。
+          </p>
         ) : null}
         {error ? <p role="alert" className="progress-error">错误：{error}</p> : null}
         <label htmlFor="rate-code">类别编码
           <input
             id="rate-code"
             value={code}
-            disabled={busy}
+            disabled={busy || editingCode !== null}
             onCompositionStart={() => { composing.current = true; }}
             onCompositionEnd={() => { composing.current = false; }}
             onChange={(event) => setCode(event.target.value)}
@@ -149,6 +199,9 @@ export function RateSettingsDialog({
           设为默认费率
         </label>
         <div className="work-actions">
+          {editingCode !== null ? (
+            <button type="button" disabled={busy} onClick={startNew}>新建费率</button>
+          ) : null}
           <button type="button" disabled={busy} onClick={onClose}>取消</button>
           <button type="submit" disabled={busy}>
             {requireDefaultNotice ? '保存并导出' : '保存费率'}

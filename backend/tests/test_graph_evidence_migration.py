@@ -41,8 +41,8 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 DRILL_DB = "legal_workbench_graph_drill"
 REV_0006 = "0006_case_archive_time"
 REV_0007 = "0007_graph_evidence"
-# 正式链已演进至 0012；本文件仍逐项核对 0007 的对象、从 0006 直升 head（0012）与 alembic check。
-REV_HEAD = "0012_bbox_review_workbench"
+# 逐项核对 0007 的对象，并验证从 0006 直升当前 head。
+REV_HEAD = "0015_annotation_frame"
 
 NEW_TABLES = (
     "case_entities", "entity_aliases", "case_relations", "graph_sources",

@@ -4,12 +4,14 @@ from io import BytesIO
 from uuid import UUID, uuid4
 
 from PIL import Image
+import pytest
+from pydantic import ValidationError
 from sqlalchemy import select
 
 from legal_workbench import cases as cases_service
 from legal_workbench import models, progress, source_notes
 from legal_workbench.app import app
-from legal_workbench.schemas import (AddNodeInput, CreateAnnotationInput, NodeChanges,
+from legal_workbench.schemas import (AddNodeInput, AnnotationBBox, CreateAnnotationInput, NodeChanges,
                                      SetActiveStageInput, UpdateNodeInput)
 
 from .factories import build_material_with_storage
@@ -334,3 +336,215 @@ def test_annotation_bbox_validation_and_boxed_excerpt_png_export(client, db, sto
     assert exported.headers["content-type"].startswith("image/png")
     img_out = Image.open(BytesIO(exported.content))
     assert img_out.size == (60, 40)
+
+
+# --- 期限镜像隐藏项不进首页/筛选（0.1.1 复审，真实 API）---------------------
+
+def _add_stage(client, case_id, title, **extra):
+    res = client.post(f"/api/v1/cases/{case_id}/progress/nodes", json={
+        "case_id": case_id, "parent_id": None, "kind": "stage", "title": title, **extra})
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+def _stage_id(snapshot, title):
+    return next(n["id"] for n in snapshot["nodes"] if n["title"] == title)
+
+
+def _case_deadlines(client, case_id):
+    return client.get(f"/api/v1/cases/{case_id}").json()["deadlines"]
+
+
+def test_hidden_deadline_excluded_from_dashboard_and_filters(client):
+    """节点删除后其自动期限隐藏：不进首页列表、不参与计数与筛选，手工期限保留。"""
+    case_id = new_case(client, "TEST-ONLY 隐藏期限")
+    ov = client.get(f"/api/v1/cases/{case_id}").json()
+    saved = client.patch(f"/api/v1/cases/{case_id}/schedule", json={
+        "case_id": case_id, "expected_revision": ov["revision"],
+        "deadlines": [{"title": "手工期限", "due": "2027-06-30", "kind": "internal"}]})
+    assert saved.status_code == 200, saved.text
+
+    snap = _add_stage(client, case_id, "TEST-ONLY 开庭节点",
+                      date_end="2026-11-01", sync_deadline=True)
+    node_id = _stage_id(snap, "TEST-ONLY 开庭节点")
+    auto = [d for d in _case_deadlines(client, case_id) if d["node_id"] == node_id]
+    assert len(auto) == 1 and auto[0]["due"] == "2026-11-01"
+
+    def timeline():
+        payload = client.get("/api/v1/dashboard/deadlines").json()
+        return [(i["case_id"], i["title"]) for i in payload["items"]]
+
+    def filtered(flt):
+        items = client.get(f"/api/v1/dashboard?deadline_filter={flt}&limit=50").json()["items"]
+        return [item["case_id"] for item in items]
+
+    assert (case_id, "TEST-ONLY 开庭节点") in timeline()
+    assert (case_id, "手工期限") in timeline()
+    # 删除前：自动条目的过期日期使该案命中 overdue
+    assert case_id in filtered("overdue")
+
+    revision = next(n["revision"] for n in snap["nodes"] if n["id"] == node_id)
+    removed = client.post(f"/api/v1/cases/{case_id}/progress/nodes/{node_id}/remove",
+                          json={"case_id": case_id, "node_id": node_id,
+                                "expected_revision": revision})
+    assert removed.status_code == 200, removed.text
+
+    titles = [d["title"] for d in _case_deadlines(client, case_id)]
+    assert titles == ["手工期限"]
+    assert (case_id, "TEST-ONLY 开庭节点") not in timeline()
+    assert (case_id, "手工期限") in timeline()
+    # 隐藏后不再命中 overdue/due_soon；手工期限仍使该案命中 has_open
+    assert case_id not in filtered("overdue")
+    assert case_id not in filtered("due_soon")
+    assert case_id in filtered("has_open")
+
+
+def test_hidden_deadline_not_counted_when_only_mirror_remains(client):
+    """只有隐藏镜像的案件不因「有期限」而命中 has_open 筛选。"""
+    case_id = new_case(client, "TEST-ONLY 仅镜像")
+    snap = _add_stage(client, case_id, "TEST-ONLY 镜像节点",
+                      date_end="2026-12-22", sync_deadline=True)
+    node_id = _stage_id(snap, "TEST-ONLY 镜像节点")
+    revision = next(n["revision"] for n in snap["nodes"] if n["id"] == node_id)
+    client.post(f"/api/v1/cases/{case_id}/progress/nodes/{node_id}/remove",
+                json={"case_id": case_id, "node_id": node_id, "expected_revision": revision})
+    assert _case_deadlines(client, case_id) == []
+    for flt in ("has_open", "due_soon", "overdue"):
+        items = client.get(f"/api/v1/dashboard?deadline_filter={flt}&limit=50").json()["items"]
+        assert all(item["case_id"] != case_id for item in items), flt
+
+
+def test_schedule_api_preserves_auto_link_on_full_list_save(client):
+    """网页整份清单保存后，自动期限仍按 node_id 关联、日期不被手工项覆盖。"""
+    case_id = new_case(client, "TEST-ONLY 整单保存")
+    snap = _add_stage(client, case_id, "开庭", date_end="2026-12-22", sync_deadline=True)
+    node_id = _stage_id(snap, "开庭")
+    ov = client.get(f"/api/v1/cases/{case_id}").json()
+    payload = [{"title": d["title"], "due": d["due"], "kind": d["kind"],
+                "completed": d["completed"], "node_id": d.get("node_id")}
+               for d in ov["deadlines"]]
+    payload.append({"title": "开庭", "due": "2026-12-01", "kind": "internal"})
+    saved = client.patch(f"/api/v1/cases/{case_id}/schedule", json={
+        "case_id": case_id, "expected_revision": ov["revision"], "deadlines": payload})
+    assert saved.status_code == 200, saved.text
+    deadlines = saved.json()["deadlines"]
+    auto = [d for d in deadlines if d.get("node_id") == node_id]
+    assert len(auto) == 1 and auto[0]["due"] == "2026-12-22"
+    manual = [d for d in deadlines if not d.get("node_id")]
+    assert len(manual) == 1 and manual[0]["due"] == "2026-12-01"
+
+
+def test_annotation_page_and_frame_are_exclusive_at_contract_level():
+    """页与帧互斥、帧必须随框选：在协议层就拒绝，避免落到数据库 CHECK 才报错。"""
+    case_id, fv_id = uuid4(), uuid4()
+    box = AnnotationBBox(x=0.1, y=0.1, w=0.2, h=0.2)
+    with pytest.raises(ValidationError):
+        CreateAnnotationInput(case_id=case_id, file_version_id=fv_id, page=1, frame=0,
+                              kind="transcription", body="TEST-ONLY", bbox=box)
+    with pytest.raises(ValidationError):
+        CreateAnnotationInput(case_id=case_id, file_version_id=fv_id, frame=0,
+                              kind="transcription", body="TEST-ONLY")
+    with pytest.raises(ValidationError):
+        CreateAnnotationInput(case_id=case_id, file_version_id=fv_id, frame=-1,
+                              kind="transcription", body="TEST-ONLY", bbox=box)
+    ok = CreateAnnotationInput(case_id=case_id, file_version_id=fv_id, frame=0,
+                               kind="transcription", body="TEST-ONLY", bbox=box)
+    assert ok.frame == 0 and ok.page is None
+
+
+def test_multiframe_annotation_frame_roundtrip_and_boxed_excerpt_uses_that_frame(client, db, store):
+    """多帧 TIFF：框选保存帧号，带框摘录必须从该帧而不是首帧导出。"""
+    from .factories import build_material_with_storage
+
+    original = BytesIO()
+    Image.new("RGB", (40, 30), "red").save(
+        original, "TIFF", save_all=True, append_images=[Image.new("RGB", (40, 30), "blue")])
+    built = build_material_with_storage(
+        db, store, content=original.getvalue(), name="TEST-ONLY 双帧.tiff")
+    case_id, fv_id = str(built["case_id"]), str(built["file_version_id"])
+    base = f"/api/v1/cases/{case_id}/annotations"
+    box = {"x": 0.6, "y": 0.6, "w": 0.3, "h": 0.3}
+
+    # 帧号随框选保存，并在列表按同帧回显
+    created = client.post(base, json={
+        "case_id": case_id, "file_version_id": fv_id, "kind": "transcription",
+        "body": "TEST-ONLY 第二帧印章", "bbox": box, "frame": 1})
+    assert created.status_code == 200, created.text
+    assert created.json()["frame"] == 1 and created.json()["page"] is None
+    listed = client.get(base).json()["items"]
+    assert [(item["frame"], item["bbox"]) for item in listed] == [(1, box)]
+
+    # 带框摘录必须画在第二帧（蓝）上：框外像素为蓝，而非首帧红
+    exported = client.get(f"/api/v1/cases/{case_id}/file-versions/{fv_id}/boxed-excerpt",
+                          params={**box, "frame": 1})
+    assert exported.status_code == 200, exported.text
+    with Image.open(BytesIO(exported.content)) as rendered:
+        pixel = rendered.convert("RGB").getpixel((3, 3))
+    assert isinstance(pixel, tuple)
+    assert pixel[2] > 240 and pixel[0] < 40
+
+    # 未指定帧时仍取首帧（红），保持既有行为
+    first = client.get(f"/api/v1/cases/{case_id}/file-versions/{fv_id}/boxed-excerpt", params=box)
+    with Image.open(BytesIO(first.content)) as rendered:
+        pixel = rendered.convert("RGB").getpixel((3, 3))
+    assert isinstance(pixel, tuple)
+    assert pixel[0] > 240 and pixel[2] < 40
+
+    # 帧越界、页帧并用、非多帧格式带帧号都必须报范围/输入错误
+    out_of_range = client.get(f"/api/v1/cases/{case_id}/file-versions/{fv_id}/boxed-excerpt",
+                              params={**box, "frame": 2})
+    assert out_of_range.status_code == 422
+    assert out_of_range.json()["code"] == "invalid_input"
+    both = client.post(base, json={
+        "case_id": case_id, "file_version_id": fv_id, "kind": "transcription",
+        "body": "TEST-ONLY 页帧并用", "bbox": box, "frame": 1, "page": 1})
+    assert both.status_code == 422
+    too_high = client.post(base, json={
+        "case_id": case_id, "file_version_id": fv_id, "kind": "transcription",
+        "body": "TEST-ONLY 越界帧", "bbox": box, "frame": 2})
+    assert too_high.status_code == 422
+    assert too_high.json()["code"] == "invalid_input"
+
+    # 纯文本标注（无框、无帧）仍走原有流程
+    plain = client.post(base, json={
+        "case_id": case_id, "file_version_id": fv_id, "kind": "transcription",
+        "body": "TEST-ONLY 纯文本"})
+    assert plain.status_code == 200, plain.text
+    assert plain.json()["bbox"] is None and plain.json()["frame"] is None
+
+    # 两帧 GIF：首帧预览与不带 frame 的带框导出同为首帧色，指定第二帧后颜色不同。
+    gif = BytesIO()
+    Image.new("RGB", (40, 30), "red").save(
+        gif, "GIF", save_all=True, append_images=[Image.new("RGB", (40, 30), "blue")])
+    gif_built = build_material_with_storage(
+        db, store, content=gif.getvalue(), name="TEST-ONLY 双帧.gif")
+    gif_case, gif_fv = str(gif_built["case_id"]), str(gif_built["file_version_id"])
+    preview = f"/api/v1/cases/{gif_case}/file-versions/{gif_fv}/preview"
+    excerpt = f"/api/v1/cases/{gif_case}/file-versions/{gif_fv}/boxed-excerpt"
+
+    def corner(url, params):
+        response = client.get(url, params=params)
+        assert response.status_code == 200, response.text
+        with Image.open(BytesIO(response.content)) as rendered:
+            pixel = rendered.convert("RGB").getpixel((3, 3))
+        assert isinstance(pixel, tuple)
+        return pixel
+
+    first_color = corner(preview, {"frame": 0})
+    assert first_color[0] > 240 and first_color[2] < 40           # 首帧红
+    assert corner(excerpt, box) == first_color                     # 未传 frame 也取首帧
+    second_color = corner(preview, {"frame": 1})
+    assert second_color[2] > 240 and second_color[0] < 40          # 第二帧蓝
+    assert corner(excerpt, {**box, "frame": 1}) == second_color
+    assert second_color != first_color
+
+    # 附件名按人读帧号：第二帧 excerpt-f2.png，首帧 excerpt-f1.png，不再恒为 p1。
+    second_name = client.get(excerpt, params={**box, "frame": 1}).headers["content-disposition"]
+    assert 'filename="excerpt-f2.png"' in second_name
+    first_name = client.get(excerpt, params=box).headers["content-disposition"]
+    assert 'filename="excerpt-f1.png"' in first_name
+
+    # 图片没有页概念：带 page 的带框导出必须 422，而不是静默导出首帧。
+    wrong_page = client.get(excerpt, params={**box, "page": 1})
+    assert wrong_page.status_code == 422
+    assert wrong_page.json()["code"] == "invalid_input"

@@ -6,7 +6,7 @@ import { Modal } from './Modal';
 import type { ClaimSource } from './types';
 
 export function SourceExcerpt({ source }: { source: ClaimSource }) {
-  const { excerpt, span, raw_text: rawText } = source;
+  const { excerpt, span } = source;
   const valid = span.start >= 0 && span.end <= excerpt.length && span.end > span.start;
   if (!valid) return <p className="claims-source-text">{excerpt}</p>;
   return (

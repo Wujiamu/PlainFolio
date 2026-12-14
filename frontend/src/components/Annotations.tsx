@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { Page } from '../api/client';
 import { describeError } from '../api/client';
-import { analysisApi, annotationsApi } from '../api/endpoints';
-import type { Annotation } from '../api/endpoints';
+import { analysisApi, annotationsApi, isMultiFrameImage } from '../api/endpoints';
+import type { Annotation, AnnotationBBox } from '../api/endpoints';
 import { Button, EmptyState, ErrorState, LoadingState } from '../ui/primitives';
 import { SendToGraphDialog } from './SendToGraphDialog';
 import { SourcePreview } from './SourcePreview';
@@ -112,10 +112,13 @@ export function AnnotationDetail({ item, archived = false, onReviewed }: {
     <p className="muted">
       {annotationLabel(item)}
       {item.bbox ? ' · 含区域框选' : ''}
+      {item.frame != null ? ` · 第 ${item.frame + 1} 帧` : ''}
     </p>
     <div className="work-actions">
       <SourcePreview key={item.annotation_id} caseId={item.case_id} versionId={item.file_version_id}
-        name={item.display_name} page={item.page ?? undefined} original={false}
+        name={item.display_name} page={item.page ?? undefined}
+        frame={item.page == null && item.bbox && isMultiFrameImage(item.display_name)
+          ? item.frame ?? 0 : item.frame ?? undefined} original={false}
         annotationId={item.annotation_id} archived={archived}
         bbox={item.bbox ?? null}
         excerpt={item.reviewed_text ?? item.body} />
@@ -158,22 +161,39 @@ export function AnnotationDetail({ item, archived = false, onReviewed }: {
   </article>;
 }
 
-export function AddAnnotation({ caseId, versionId, pdf, archived = false }: {
-  caseId: string; versionId: string; pdf: boolean; archived?: boolean;
+export function AddAnnotation({ caseId, versionId, name, pdf, image = false, archived = false }: {
+  caseId: string; versionId: string; name: string; pdf: boolean; image?: boolean; archived?: boolean;
 }) {
   const [page, setPage] = useState('');
+  const [frame, setFrame] = useState('');
   const [kind, setKind] = useState<Annotation['kind']>('transcription');
   const [body, setBody] = useState('');
+  const [bbox, setBBox] = useState<AnnotationBBox | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  // 只有多帧图片（TIFF/GIF/WebP）才谈得上帧；其它图片/文档一律按纯文本或整幅处理。
+  const multiFrame = !pdf && image && isMultiFrameImage(name);
+  const pageNumber = page ? Number(page) : undefined;
+  // 帧号输入框 1 基，接口 frame 是 0 基；留空即首帧（0），保证预览/回显/导出同一帧。
+  const frameNumber = frame ? Math.max(0, Number(frame) - 1) : 0;
+  const pinnedFrame = multiFrame ? frameNumber : undefined;
+  // 切页/切帧后旧框属于另一处画面，必须清除，避免把框存到新位置。
+  useEffect(() => { setBBox(null); }, [page, frame]);
   async function save(event: React.FormEvent) {
     event.preventDefault();
     if (archived || !body.trim() || busy) return;
     setBusy(true); setMessage(''); setError('');
     try {
-      await annotationsApi.create(caseId, { file_version_id: versionId, kind, body, page: page ? Number(page) : null });
-      setBody(''); setMessage('已保存人工标注');
+      // 框选只随当前预览位置保存：PDF 带页码，多帧图片带帧号，其余仍为纯文本标注。
+      // 未框选时按纯文本提交，不发送 schema 不接受的 frame。
+      await annotationsApi.create(caseId, {
+        file_version_id: versionId, kind, body,
+        page: pageNumber ?? null,
+        bbox,
+        ...(bbox && pinnedFrame !== undefined ? { frame: pinnedFrame } : {}),
+      });
+      setBody(''); setBBox(null); setMessage('已保存人工标注');
     } catch (cause) { setError(describeError(cause)); }
     finally { setBusy(false); }
   }
@@ -186,6 +206,18 @@ export function AddAnnotation({ caseId, versionId, pdf, archived = false }: {
       {pdf ? <label>PDF 页码（选填）<input type="number" min="1" max="2147483647" step="1"
         disabled={busy || archived}
         value={page} onChange={(event) => setPage(event.target.value)} /></label> : null}
+      {multiFrame ? <label>图片帧（选填，1 为首帧）<input type="number" min="1" max="2147483647" step="1"
+        disabled={busy || archived}
+        value={frame} onChange={(event) => setFrame(event.target.value)} /></label> : null}
+      <p className="muted" style={{ fontSize: 13 }}>
+        {pdf && !pageNumber ? '填写页码后可打开该页并拖框。'
+          : '打开预览后可在原件上拖出矩形框。'}
+      </p>
+      <SourcePreview caseId={caseId} versionId={versionId}
+        name={name} page={pageNumber} frame={pinnedFrame}
+        raster={image && !pdf} original={false} archived={archived}
+        bbox={bbox} onSelectBBox={(next) => setBBox(next)} />
+      {bbox ? <p role="status">已框选区域；保存后可在同一页/帧回看。</p> : null}
       <label>标注内容<textarea value={body} maxLength={20000} rows={3} disabled={busy || archived}
         onChange={(event) => setBody(event.target.value)} /></label>
       <Button type="submit" disabled={archived || !body.trim() || busy}>保存人工标注</Button>

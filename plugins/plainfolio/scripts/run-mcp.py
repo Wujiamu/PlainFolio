@@ -155,15 +155,18 @@ def packaged_executable(home: Path | str, pointer: Mapping[str, object] | None =
     probe: the install was moved, and guessing another binary would launch the
     wrong program.
     """
-    base = Path(home)
-    recorded = _text((pointer or {}).get("executable"))
+    base = Path(home).resolve()
+    pointer = pointer or {}
+    pointer_homes = (_candidate(pointer.get(key), Path.cwd()) for key in ("project_root", "home"))
+    belongs_to_home = any(path is not None and path.resolve() == base for path in pointer_homes)
+    recorded = _text(pointer.get("executable")) if belongs_to_home else ""
     if recorded:
         candidate = Path(recorded).expanduser()
         if not candidate.is_absolute():
             candidate = base / candidate
         if candidate.is_file():
             return candidate
-        if _text((pointer or {}).get("mode")) == PACKAGED_MODE:
+        if _text(pointer.get("mode")) == PACKAGED_MODE:
             return None
     for name in PACKAGED_EXE_NAMES:
         candidate = base / name
@@ -211,7 +214,8 @@ def resolve_home(script_path: Path | str | None = None,
         attempts.append(f"实例指针 {pointer_path}：文件不存在或无法解析")
     else:
         recorded = len(attempts)
-        for key in ("project_root", "home"):
+        packaged = _text(pointer.get("mode")) == PACKAGED_MODE
+        for key in (("home", "project_root") if packaged else ("project_root", "home")):
             candidate = _candidate(pointer.get(key), Path.cwd())
             if candidate is not None and is_instance(candidate, pointer):
                 return Resolution(candidate.resolve(), f"实例指针 {pointer_path} 的 {key}",

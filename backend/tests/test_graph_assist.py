@@ -182,3 +182,147 @@ def test_material_impact_classifies_sole_vs_corroborated_and_rejects_cross_case(
             params={"material_id": str(m1["material_id"])},
         )
         assert cross.status_code == 404
+
+
+def _impact_segment(db, case_id, file_version_id, page, sequence):
+    """A segment on a chosen page; each run needs its own sequence per version."""
+    run = models.ParseRun(id=uuid4(), case_id=case_id, file_version_id=file_version_id,
+                          parser_version="TEST-ONLY", sequence=sequence, status="complete")
+    db.add(run)
+    db.flush()
+    unit = models.ParseUnit(id=uuid4(), case_id=case_id, parse_run_id=run.id,
+                            unit_key=f"pdf:{page}", status="extracted", method="native")
+    db.add(unit)
+    db.flush()
+    text = f"TEST-ONLY 第{page}页"
+    segment = models.Segment(id=uuid4(), case_id=case_id, parse_run_id=run.id,
+                             parse_unit_id=unit.id, locator={"type": "pdf", "page": page},
+                             text=text, normalized_text=text)
+    db.add(segment)
+    db.flush()
+    return segment.id
+
+
+def test_material_impact_page_ranges_annotations_and_confirmed_bindings(db):
+    """A selected catalog item only covers its confirmed page range.
+
+    Annotation refs resolve to their material page, a different page of the same
+    material is an independent basis, duplicate refs at one location count once,
+    and pending/removed bindings are not a formal basis.
+    """
+    from legal_workbench import evidence_catalog
+    from legal_workbench.schemas import (
+        AddEvidenceBindingInput, AddEvidenceGroupInput, AddEvidenceItemInput,
+        AddGraphRelationInput, AddSourceInput, CreateGraphInput, RemoveEvidenceBindingInput,
+        SourceRefInput,
+    )
+    from .graph_factories import build_annotation
+
+    case = build_graph_case(db)
+    case_id = case["case_id"]
+    m1, m1_version = case["material_id"], case["file_version_id"]
+    m2_version = case["second_file_version_id"]
+    graph_id = graph.create_graph(
+        db, CreateGraphInput(case_id=case_id, title="主图"), actor="human", entry="local-web"
+    ).graphs[0].id
+    a = _entity(db, case_id, "TEST-ONLY 原告甲", "原告")
+    b = _entity(db, case_id, "TEST-ONLY 被告乙", "被告")
+
+    p2 = _impact_segment(db, case_id, m1_version, 2, sequence=1)
+    p3 = _impact_segment(db, case_id, m1_version, 3, sequence=2)
+    other_page = _impact_segment(db, case_id, m2_version, 1, sequence=0)
+    annotation = build_annotation(db, case_id=case_id, file_version_id=m1_version, page=2)
+    db.commit()
+
+    # Confirmed item bound to page 2 only.
+    catalog = evidence_catalog.add_group(
+        db, AddEvidenceGroupInput(case_id=case_id, title="第一组"), actor="human", entry="local-web")
+    group_id = catalog.groups[0].id
+    catalog = evidence_catalog.add_item(
+        db, AddEvidenceItemInput(case_id=case_id, group_id=group_id, title="合同第2页"),
+        actor="human", entry="local-web")
+    item_id = next(row.id for row in catalog.items if row.title == "合同第2页")
+    evidence_catalog.add_binding(
+        db, AddEvidenceBindingInput(case_id=case_id, item_id=item_id, material_id=m1,
+                                    page_start=2, page_end=2),
+        actor="human", entry="local-web")
+
+    # Agent draft item: its binding stays pending and is never a basis.
+    catalog = evidence_catalog.add_item(
+        db, AddEvidenceItemInput(case_id=case_id, group_id=group_id, title="待确认条目",
+                                 request_key="pending-item"),
+        actor="agent", entry="mcp")
+    pending_item_id = next(row.id for row in catalog.items if row.title == "待确认条目")
+    evidence_catalog.add_binding(
+        db, AddEvidenceBindingInput(case_id=case_id, item_id=pending_item_id, material_id=m1,
+                                    page_start=2, page_end=2, request_key="pending-binding"),
+        actor="agent", entry="mcp")
+
+    # A binding that was removed no longer counts either.
+    catalog = evidence_catalog.add_item(
+        db, AddEvidenceItemInput(case_id=case_id, group_id=group_id, title="已解除绑定条目"),
+        actor="human", entry="local-web")
+    removed_item_id = next(row.id for row in catalog.items if row.title == "已解除绑定条目")
+    catalog = evidence_catalog.add_binding(
+        db, AddEvidenceBindingInput(case_id=case_id, item_id=removed_item_id, material_id=m1,
+                                    page_start=2, page_end=2),
+        actor="human", entry="local-web")
+    binding_id = next(row.id for row in catalog.bindings if row.item_id == removed_item_id)
+    evidence_catalog.remove_binding(
+        db, RemoveEvidenceBindingInput(case_id=case_id, binding_id=binding_id),
+        actor="human", entry="local-web")
+
+    def _relation(kind):
+        workspace = graph.add_relation(db, AddGraphRelationInput(
+            case_id=case_id, from_entity_id=a, to_entity_id=b, kind=kind,
+            label=kind, credibility="suspected", graph_id=graph_id),
+            actor="human", entry="local-web")
+        return next(row.id for row in workspace.relations if row.kind == kind)
+
+    def _source(relation_id, **ref):
+        graph.add_source(db, AddSourceInput(
+            case_id=case_id, relation_id=relation_id, ref=SourceRefInput(**ref)),
+            actor="human", entry="local-web")
+
+    _source(_relation("debt"), annotation_id=annotation)
+    guarantee = _relation("guarantee")
+    _source(guarantee, annotation_id=annotation)
+    _source(guarantee, segment_id=p2)              # same location -> one basis
+    # One fund relation carries the page-2 annotation, another page of the same
+    # material, and another material, so all bases stay independent without a
+    # duplicate (from, to, kind) relation.
+    fund_flow = _relation("fund_flow")
+    _source(fund_flow, annotation_id=annotation)
+    _source(fund_flow, segment_id=p3)              # another page of m1
+    _source(fund_flow, segment_id=other_page)      # another material corroborates
+    _source(_relation("agency"), segment_id=p3)     # outside the bound page
+    _source(_relation("affiliate"), material_id=m1)  # no page -> cannot be pinned
+
+    result = graph_assist.analyze_material_impact(db, case_id, evidence_item_id=item_id)
+    assert result.target_material_ids == [m1]
+    deps = {edge.kind: (edge.dependency, edge.other_source_count) for edge in result.edges}
+    assert deps == {
+        "debt": ("sole", 0),               # annotation resolved to m1 page 2
+        "guarantee": ("sole", 0),          # duplicate at page 2 counted once
+        "fund_flow": ("corroborated", 2),  # page 3 and another material are independent
+    }
+    assert result.sole_count == 2 and result.corroborated_count == 1
+
+    # A material request keeps the whole-material behaviour.
+    by_material = graph_assist.analyze_material_impact(db, case_id, material_id=m1)
+    assert by_material.target_material_ids == [m1]
+    material_deps = {edge.kind: (edge.dependency, edge.other_source_count)
+                     for edge in by_material.edges}
+    assert material_deps == {
+        "debt": ("sole", 0),
+        "guarantee": ("sole", 0),
+        "fund_flow": ("corroborated", 1),  # the other material is the only outside basis
+        "agency": ("sole", 0),
+        "affiliate": ("sole", 0),
+    }
+
+    # Pending and removed bindings are not a formal basis.
+    for item in (pending_item_id, removed_item_id):
+        draft = graph_assist.analyze_material_impact(db, case_id, evidence_item_id=item)
+        assert draft.target_material_ids == []
+        assert draft.edges == [] and draft.sole_count == 0

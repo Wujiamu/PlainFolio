@@ -3,7 +3,7 @@ import { useRef, useState } from 'react';
 import { shouldBlockFormEnter } from './ime';
 import { Modal } from './Modal';
 import { CURRENCIES, CURRENCY_LABELS } from './types';
-import type { ClaimCommand, ClaimCommandRunner, ClaimGroup, Currency } from './types';
+import type { ClaimCommandRunner, ClaimGroup, Currency } from './types';
 
 export function GroupDialog({ group, onSubmit, onClose }: {
   group?: ClaimGroup;

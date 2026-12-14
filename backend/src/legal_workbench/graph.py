@@ -2744,6 +2744,7 @@ def get_fund_flow_analysis(
             "to_id": str(row.to_entity_id),
             "kind": row.kind,
             "credibility": row.credibility,
+            "directed": row.directed,
             "amount_cents": attrs.get("amount_cents"),
             "currency": attrs.get("currency"),
         })
@@ -2779,6 +2780,30 @@ def list_templates() -> GraphTemplateListOutput:
     return GraphTemplateListOutput(items=items)
 
 
+# 与前端 layout.ts 的 NODE_WIDTH 及默认起点一致：空图构图固定，
+# 已有节点的图把新骨架整组排到原图可视边界右侧，绝不压住既有卡片。
+TEMPLATE_NODE_WIDTH = 188.0
+TEMPLATE_ORIGIN_X = 120.0
+TEMPLATE_ORIGIN_Y = 120.0
+TEMPLATE_COLUMN_STEP = 320.0
+TEMPLATE_ROW_STEP = 200.0
+TEMPLATE_GROUP_GAP = 120.0
+
+
+def _template_origin(session: Session, case_id: uuid.UUID,
+                     graph_id: uuid.UUID) -> tuple[float, float]:
+    """新骨架的起始坐标：空图保持 (120, 120)，非空图整体右移到原图可视边界之外。"""
+    existing = session.execute(
+        select(models.RelationGraphNode).where(
+            models.RelationGraphNode.case_id == case_id,
+            models.RelationGraphNode.graph_id == graph_id)
+    ).scalars().all()
+    if not existing:
+        return TEMPLATE_ORIGIN_X, TEMPLATE_ORIGIN_Y
+    right = max(float(row.x or 0.0) + TEMPLATE_NODE_WIDTH for row in existing)
+    return right + TEMPLATE_GROUP_GAP, TEMPLATE_ORIGIN_Y
+
+
 def apply_template(
     session: Session,
     payload: ApplyGraphTemplateInput,
@@ -2808,6 +2833,7 @@ def apply_template(
     timestamp = _now()
     diff: list[dict[str, Any]] = []
     temp_to_entity_id: dict[str, uuid.UUID] = {}
+    origin_x, origin_y = _template_origin(session, payload.case_id, payload.graph_id)
 
     for idx, ent_spec in enumerate(tpl["entities"]):
         ent_id = uuid.uuid4()
@@ -2838,8 +2864,8 @@ def apply_template(
             graph_id=payload.graph_id,
             entity_id=ent_id,
             group_id=None,
-            x=120.0 + (idx % 2) * 320.0,
-            y=120.0 + (idx // 2) * 200.0,
+            x=origin_x + (idx % 2) * TEMPLATE_COLUMN_STEP,
+            y=origin_y + (idx // 2) * TEMPLATE_ROW_STEP,
             revision=0,
             created_at=timestamp,
             updated_at=timestamp,

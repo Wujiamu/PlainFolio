@@ -80,7 +80,7 @@ function renderPage(initial = '/cases/case-1') {
 beforeEach(() => {
   search.mockReset();
   readSource.mockReset();
-  readSource.mockImplementation(((caseId: string, ref: string) =>
+  readSource.mockImplementation(((_caseId: string, ref: string) =>
     Promise.resolve(payload(ref, `正文 ${ref}`))) as never);
 });
 

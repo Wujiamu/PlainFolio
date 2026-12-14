@@ -211,6 +211,10 @@
 .graph-inspector-kind { margin: 0 0 2px; font-size: 11px; color: var(--muted); font-weight: 650; }
 .graph-review-list { list-style: none; margin: 0; padding: 0 4px 0 0; display: grid; gap: 10px; max-height: 360px; overflow-y: auto; scrollbar-gutter: stable; }
 .graph-review-item { border: 1px solid var(--warning-border); background: var(--warning-soft); border-radius: 8px; padding: 8px 10px; }
+.graph-review-item-history { border-color: var(--line); background: var(--surface-subtle); }
+.graph-review-history { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 8px; }
+.graph-review-history summary { cursor: pointer; font-size: 13px; font-weight: 650; color: var(--ink); }
+.graph-review-history .graph-review-list { margin-top: 8px; }
 .graph-review-item header { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
 .graph-review-diff { margin: 6px 0; padding-inline-start: 18px; font-size: 12px; display: grid; gap: 2px; }
 .graph-review-confirm, .graph-restore-confirm {
@@ -318,6 +322,15 @@
 :root[data-theme="mono"] .graph-badge.pending { background: #efefef; color: #363636; border-color: #9e9e9e; }
 :root[data-theme="mono"] .graph-badge.import { background: #e4e4e4; color: #262626; border-color: #949494; }
 .graph-ev-review { display: flex; gap: 6px; margin: 6px 0; }
+.matrix-proposals { border: 1px solid var(--warning-border); background: var(--warning-soft);
+  border-radius: 6px; padding: 10px 12px; margin: 10px 0; }
+.matrix-proposals h3 { margin: 0 0 4px; font-size: 13px; }
+.matrix-proposals ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
+.matrix-proposal-item { display: flex; gap: 10px; align-items: flex-start;
+  justify-content: space-between; flex-wrap: wrap; font-size: 12.5px; }
+.matrix-proposal-detail { margin-left: 6px; overflow-wrap: anywhere; }
+.matrix-proposal-actions { display: flex; gap: 6px; }
+.matrix-proposal-actions button { font-size: 11px; padding: 2px 8px; }
 .graph-ev-bindings { margin: 6px 0; }
 .graph-ev-bindings li {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;

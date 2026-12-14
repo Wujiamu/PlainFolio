@@ -20,6 +20,11 @@ Rules (change record TP-3.12A):
   priority ``identifier > date > number > entity`` decides which one is shown.
 * spans are reported in document order (``char_start`` ascending) so the caller
   can render them top to bottom without re-sorting.
+* when one span is backed by several evidence rows the anchor keeps *every*
+  candidate ref, but the material/page it reports belongs to one candidate:
+  the first ref (sorted) that carries its own metadata.  Merging the metadata
+  of different candidates is what once showed material A's page 2 next to
+  material B's segment ref.
 """
 from __future__ import annotations
 
@@ -97,13 +102,23 @@ def _collect(
                 "char_end": end,
                 "anchor_kind": anchor_kind,
                 "refs": set(),
+                "ref_meta": {},
                 "material_id": None,
                 "page_no": None,
             }
             merged[key] = entry
         entry["refs"].update(refs)
+        # 每个候选记住自己的材料与页码。同一 span 常同时出现在多份材料里，
+        # 只留一个 material/page 会把甲材料的页码配到乙材料的 ref 上。
+        for ref in refs:
+            meta = entry["ref_meta"].setdefault(ref, {"material_id": None, "page_no": None})
+            if meta["material_id"] is None and material_id:
+                meta["material_id"] = material_id
+            if meta["page_no"] is None and page_no is not None:
+                meta["page_no"] = page_no
         # First non-empty metadata wins: the earliest evidence row is the one
-        # the reviewer is most likely to jump to.
+        # the reviewer is most likely to jump to.  Kept as the fallback for
+        # rows that carry no ref at all.
         if entry["material_id"] is None and material_id:
             entry["material_id"] = material_id
         if entry["page_no"] is None and page_no is not None:
@@ -174,15 +189,29 @@ def extract_deterministic_anchors(
         kept.append(entry)
     kept.sort(key=lambda entry: entry["char_start"])
 
-    return [
-        {
-            "char_start": entry["char_start"],
-            "char_end": entry["char_end"],
-            "anchor_text": text[entry["char_start"]:entry["char_end"]],
-            "anchor_kind": entry["anchor_kind"],
-            "candidate_source_refs": sorted(entry["refs"]),
-            "target_material_id": entry["material_id"],
-            "page_no": entry["page_no"],
-        }
-        for entry in kept
-    ]
+    results: list[dict[str, Any]] = []
+    for entry in kept:
+        refs = sorted(entry["refs"])
+        material_id = entry["material_id"]
+        page_no = entry["page_no"]
+        # Pick the first candidate (by sorted ref) that carries its own
+        # metadata, so the reported material/page always belong to the ref the
+        # caller will persist.  Rows without a ref keep the fallback metadata.
+        for ref in refs:
+            meta = entry["ref_meta"].get(ref) or {}
+            if meta.get("material_id") or meta.get("page_no") is not None:
+                material_id = meta.get("material_id") or material_id
+                page_no = meta["page_no"] if meta.get("page_no") is not None else page_no
+                break
+        results.append(
+            {
+                "char_start": entry["char_start"],
+                "char_end": entry["char_end"],
+                "anchor_text": text[entry["char_start"]:entry["char_end"]],
+                "anchor_kind": entry["anchor_kind"],
+                "candidate_source_refs": refs,
+                "target_material_id": material_id,
+                "page_no": page_no,
+            }
+        )
+    return results

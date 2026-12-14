@@ -14,11 +14,16 @@ from .factories import (build_material, create_file_version, create_intake,
 
 def build_segment(session: Session, *, case_id: uuid.UUID, material_id: uuid.UUID,
                   file_version_id: uuid.UUID, text: str = "TEST-ONLY 片段正文",
-                  page: int = 1, unit_key: str | None = None) -> uuid.UUID:
-    """Create a parse run/unit/segment so a source can point at a real ``source_ref``."""
+                  page: int = 1, unit_key: str | None = None,
+                  sequence: int = 0) -> uuid.UUID:
+    """Create a parse run/unit/segment so a source can point at a real ``source_ref``.
+
+    ``sequence`` distinguishes an older parse run of the same file version (a
+    historical parse) from the active one; the version is unchanged either way.
+    """
     run = models.ParseRun(
         id=uuid.uuid4(), case_id=case_id, file_version_id=file_version_id,
-        parser_version="test-only", sequence=0, status="complete",
+        parser_version="test-only", sequence=sequence, status="complete",
     )
     session.add(run)
     session.flush()

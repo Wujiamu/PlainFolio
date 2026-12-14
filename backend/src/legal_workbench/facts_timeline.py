@@ -1,4 +1,4 @@
-"""Multi-track case fact timeline service (TP-3.5)."""
+"""多轨案件事实时间线服务（支持时间轴筛选、日期候选提取与同案出处校验）。"""
 from __future__ import annotations
 
 import uuid
@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from . import audit, cases, models
 from .db import update_with_revision
 from .errors import ErrorCode, WorkbenchError
+from .source_refs import resolve_fact_source_ref
 from .schemas import (
     CreateFactEventInput,
     FactDateCandidateOut,
@@ -23,6 +24,20 @@ from .schemas import (
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _normalize_source_ref(value: str | None) -> str | None:
+    """日期候选写作 ``seg:<uuid>``，事件表只存裸片段 UUID；两种输入都归一。
+
+    网页与 MCP 后续都用 ``/sources/{source_ref}`` 定位原文，该接口只接受裸 UUID，
+    因此在入口处剥离前缀，避免候选一键入轨后出处无法回读。
+    """
+    text = (value or "").strip()
+    if not text:
+        return None
+    if text.lower().startswith("seg:"):
+        text = text[4:].strip()
+    return text or None
 
 
 def _event_out(row: models.CaseFactEvent) -> FactEventOut:
@@ -54,6 +69,11 @@ def list_events(
     from_date: date | None = None,
     to_date: date | None = None,
 ) -> FactTimelineOutput:
+    """列出指定案件的未删除事实事件，并提取活动解析版本中的日期候选。
+
+    支持按轨道与发生日期闭区间筛选，事件按发生日、创建时间及主键稳定升序；
+    同时读取当前案件已解析完成/部分完成版本的最多 100 条日期精确值作为一键入轨候选。
+    """
     if session.get(models.Case, case_id) is None:
         raise WorkbenchError(ErrorCode.NOT_FOUND, "案件不存在")
 
@@ -122,6 +142,11 @@ def create_event(
     *,
     actor: str = "human",
 ) -> FactEventOut:
+    """在指定案件下创建事实事件并写入审计记录。
+
+    先对案件加写锁（校验非只读/非归档）并校验关联材料与同案出处归属；
+    Agent 写入强制落为待确认状态（pending），人工写入直接确认为 confirmed，初始修订号为 0。
+    """
     cases.lock_case_writable(session, payload.case_id)
     if payload.material_id is not None:
         mat = session.get(models.Material, payload.material_id)
@@ -133,6 +158,9 @@ def create_event(
     title = payload.title.strip()
     if not title:
         raise WorkbenchError(ErrorCode.INVALID_INPUT, "事实标题不能为空")
+    source_ref = resolve_fact_source_ref(
+        session, payload.case_id, payload.source_ref, material_id=payload.material_id
+    )
     review_state = "pending" if actor == "agent" else "confirmed"
     now = _now()
     row = models.CaseFactEvent(
@@ -145,7 +173,7 @@ def create_event(
         amount_cents=payload.amount_cents,
         currency=(payload.currency or "").strip().upper() or None,
         material_id=payload.material_id,
-        source_ref=(payload.source_ref or "").strip() or None,
+        source_ref=_normalize_source_ref(source_ref),
         actor=actor,
         review_state=review_state,
         revision=0,
@@ -172,6 +200,11 @@ def update_event(
     *,
     actor: str = "human",
 ) -> FactEventOut:
+    """按期望修订号更新事实事件字段或人工复核状态。
+
+    先加写锁并确认事件未删除且属于当前案件；summary/amount_cents/currency 按显式传参做三态更新（可显式清空）；
+    只有 human 允许变更 review_state，并通过 CAS 修订号递增防并发覆盖，最后写入审计日志。
+    """
     cases.lock_case_writable(session, payload.case_id)
     row = session.get(models.CaseFactEvent, payload.event_id)
     if row is None or row.removed_at is not None:
@@ -220,6 +253,10 @@ def update_event(
 
 
 def remove_event(session: Session, payload: RemoveFactEventInput) -> FactEventOut:
+    """按期望修订号软删除事实事件并记录审计日志。
+
+    校验案件可写、目标存在且同案后，使用 CAS 更新 removed_at 与 updated_at；修订号不匹配时抛出 CONFLICT。
+    """
     cases.lock_case_writable(session, payload.case_id)
     row = session.get(models.CaseFactEvent, payload.event_id)
     if row is None or row.removed_at is not None:

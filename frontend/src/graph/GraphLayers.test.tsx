@@ -70,4 +70,35 @@ describe('GIS 同坐标多图层叠放（P2-G1 / TP-2.10）', () => {
     expect(hidden.svg).not.toContain('opacity="0.15"');
     expect(hidden.svg).toContain(firstNode.name);
   });
+
+  it('全选图层时所有现行关系类型都保持可见，未来新类型默认不被误隐藏', () => {
+    const all = allGraphLayers();
+    for (const kind of defaultRules.relation_kinds) {
+      expect(edgeLayerMatches({ kind: kind.value, credibility: 'evidenced' }, all)).toBe(true);
+    }
+    // 未来新增的关系类型不在映射表内，也不应默认变暗/隐藏。
+    expect(edgeLayerMatches({ kind: 'future_relation_kind', credibility: 'evidenced' }, all)).toBe(true);
+    expect(edgeLayerMatches({ kind: 'future_relation_kind', credibility: 'evidenced' }, new Set<GraphLayerKey>())).toBe(true);
+  });
+
+  it('office_rep 与 kinship 归入强指纹暗线层，现有明确分组保持不变', () => {
+    const affiliate = new Set<GraphLayerKey>(['affiliate_bridge']);
+    const equity = new Set<GraphLayerKey>(['equity_control']);
+    const contract = new Set<GraphLayerKey>(['contract']);
+    const fund = new Set<GraphLayerKey>(['fund_flow']);
+
+    expect(edgeLayerMatches({ kind: 'office_rep', credibility: 'evidenced' }, affiliate)).toBe(true);
+    expect(edgeLayerMatches({ kind: 'kinship', credibility: 'evidenced' }, affiliate)).toBe(true);
+    expect(edgeLayerMatches({ kind: 'office_rep', credibility: 'evidenced' }, equity)).toBe(false);
+    expect(edgeLayerMatches({ kind: 'kinship', credibility: 'evidenced' }, equity)).toBe(false);
+
+    expect(edgeLayerMatches({ kind: 'equity_control', credibility: 'evidenced' }, equity)).toBe(true);
+    for (const kind of ['contract', 'debt', 'guarantee']) {
+      expect(edgeLayerMatches({ kind, credibility: 'evidenced' }, contract)).toBe(true);
+    }
+    expect(edgeLayerMatches({ kind: 'fund_flow', credibility: 'evidenced' }, fund)).toBe(true);
+    for (const kind of ['affiliate', 'agency', 'other']) {
+      expect(edgeLayerMatches({ kind, credibility: 'evidenced' }, affiliate)).toBe(true);
+    }
+  });
 });

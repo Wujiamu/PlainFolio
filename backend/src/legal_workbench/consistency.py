@@ -14,9 +14,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import models
+from .db import begin_write
 from .errors import ErrorCode, WorkbenchError
 from .schemas import CLAIM_MAX_CENTS
-from .storage import Storage, hash_file
+from .storage import Storage, hash_file, is_link_or_junction
 
 # 与 claims 服务同口径：只有可读终态的运行/单元才能作为已确认金额的出处。
 READABLE_RUN_STATUSES = ("complete", "partial")
@@ -209,13 +210,15 @@ def check_consistency(session: Session, storage: Storage, *,
                                        str(working.case_id), str(working.id),
                                        working.relative_path))
 
-    case_ids = ([case_id] if case_id is not None else
-                [row for row in session.execute(select(models.Case.id)).scalars().all()])
-    for current in case_ids:
-        for path in storage.iter_case_files(current):
-            relative = storage.relative(path)
-            if relative not in referenced:
-                report.orphan_files.append(relative)
+    if case_id is None:
+        cases_root = storage.root / "cases"
+        files = (path for path in cases_root.rglob("*")
+                 if path.is_file() and not is_link_or_junction(path))
+    else:
+        files = storage.iter_case_files(case_id)
+    report.orphan_files.extend(sorted(
+        relative for path in files if (relative := storage.relative(path)) not in referenced
+    ))
 
     for entry in storage.iter_staging():
         report.staging_entries.append(entry)
@@ -644,14 +647,8 @@ def _check_claims(session: Session, report: ConsistencyReport,
 
 def repair_consistency(session: Session, storage: Storage, *,
                        case_id: uuid.UUID | None = None) -> dict:
-    """Finish publishes that already have a database record; never guess ownership.
-
-    Two safe repairs only:
-      * a ``published`` intake item whose stored object row exists -> re-associate
-        the material (the normal import path completes it);
-      * a missing stored object file that is byte-identical to a staged file with
-        the recorded hash -> re-publish that staged file to the recorded path.
-    """
+    """Re-publish verified bytes for existing records; report intake work still pending."""
+    begin_write(session)
     repaired: list[dict] = []
     skipped: list[dict] = []
 
@@ -667,9 +664,8 @@ def repair_consistency(session: Session, storage: Storage, *,
         if stored is None or stored.case_id != item.case_id:
             skipped.append({"intake_item_id": str(item.id), "reason": "存储对象缺失或跨案"})
             continue
-        repaired.append({"intake_item_id": str(item.id),
-                         "action": "requeue_published_item",
-                         "detail": "可用同一 job 重试完成关联"})
+        skipped.append({"intake_item_id": str(item.id), "action": "retry_required",
+                        "reason": "还未重新排队，请重试同一导入任务完成材料关联"})
 
     staged_by_hash: dict[str, list] = {}
     for entry in storage.iter_staging():
@@ -682,6 +678,9 @@ def repair_consistency(session: Session, storage: Storage, *,
     for stored in session.execute(object_query).scalars().all():
         path = storage.managed_path(stored.relative_path)
         if path.is_file():
+            if not storage.verify(stored.relative_path, stored.sha256, stored.size):
+                skipped.append({"stored_object_id": str(stored.id),
+                                "reason": "目标已有文件但哈希不符，需人工核对"})
             continue
         candidates = staged_by_hash.get(stored.sha256, [])
         matching = [entry for entry in candidates if entry.get("size") == stored.size]
@@ -696,21 +695,23 @@ def repair_consistency(session: Session, storage: Storage, *,
         if not part.is_file():
             skipped.append({"stored_object_id": str(stored.id), "reason": "暂存文件已不存在"})
             continue
-        target = path
-        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        if target.exists():
-            skipped.append({"stored_object_id": str(stored.id), "reason": "目标已存在，需人工核对"})
-            continue
-        target.write_bytes(part.read_bytes())
-        digest, size = hash_file(target)
-        if digest != stored.sha256 or size != stored.size:
-            target.unlink(missing_ok=True)
-            skipped.append({"stored_object_id": str(stored.id), "reason": "回读校验失败"})
+        try:
+            staged = storage.stage_path(part, original_name=path.name)
+            try:
+                if staged.sha256 != stored.sha256 or staged.size != stored.size:
+                    raise WorkbenchError(ErrorCode.INTEGRITY_ERROR, "暂存文件与登记哈希不一致")
+                storage._publish(staged, stored.relative_path)
+            finally:
+                storage.discard(staged)
+        except (OSError, WorkbenchError) as exc:
+            skipped.append({"stored_object_id": str(stored.id),
+                            "reason": f"文件发布失败：{type(exc).__name__}"})
             continue
         repaired.append({"stored_object_id": str(stored.id),
                          "action": "republish_from_staging",
                          "relative_path": stored.relative_path})
 
+    session.commit()
     return {"repaired": repaired, "skipped": skipped}
 
 

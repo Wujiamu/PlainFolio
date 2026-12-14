@@ -1,6 +1,10 @@
 /**
  * Agent 待确认修改（关系图域）：逐条确认 / 撤回，一键全部确认。
  * 变更在写入时已作用于工作稿并显示黄标；确认后黄标变绿，撤回后恢复原状。
+ *
+ * 下方「变更历史」复用同一批变更记录，展示人工 / 程序 / Agent 来源徽章，
+ * 并沿用既有 revert_change 撤回入口。程序来源（骨架套用、表格导入）写入
+ * program/human 历史而非待确认列表，只遍历 pending 会让它永远不可见。
  */
 import { useState } from 'react';
 import { describeDiffEntry } from './model';
@@ -8,7 +12,9 @@ import type {
   GraphChange, GraphCommandRunner, GraphRules, GraphSnapshot,
 } from './types';
 
-const SOURCE_KIND_LABEL: Record<'human' | 'program' | 'agent', string> = {
+type SourceKind = 'human' | 'program' | 'agent';
+
+const SOURCE_KIND_LABEL: Record<SourceKind, string> = {
   human: '人工',
   program: '程序',
   agent: 'Agent',
@@ -31,6 +37,57 @@ const COMMAND_LABELS: Record<string, string> = {
   import_evidence_catalog: 'Agent 导入外部证据目录',
 };
 
+/** 人工 / 程序来源的命令名：不把人工命令显示成「Agent 修改」。 */
+const HUMAN_COMMAND_LABELS: Record<string, string> = {
+  apply_template: '套用案由骨架',
+  import_table: '表格映射导入',
+  create_graph: '新建关系图',
+  update_graph: '修改关系图',
+  add_entity: '新建主体',
+  update_entity: '修改主体',
+  remove_entity: '删除主体',
+  restore_entity: '恢复主体',
+  add_relation: '新建关系',
+  update_relation: '修改关系',
+  remove_relation: '删除关系',
+  restore_relation: '恢复关系',
+  add_alias: '新增别名',
+  remove_alias: '移除别名',
+  add_source: '补充出处',
+  remove_source: '移除出处',
+  add_to_graph: '加入本图',
+  remove_from_graph: '从本图移除',
+  save_layout: '调整布局',
+  upsert_group: '编辑分组',
+  remove_group: '删除分组',
+  create_snapshot: '冻结快照',
+  restore_snapshot: '恢复快照',
+  add_snapshot_consent: '登记客户同意',
+};
+
+/** 复核动作本身没有净变化，也不该被再次撤回。 */
+const HISTORY_HIDDEN_COMMANDS = new Set(['revert_change', 'accept_change', 'accept_all']);
+
+function sourceKindOf(change: GraphChange): SourceKind {
+  return change.source_kind ?? (change.actor === 'agent' ? 'agent' : 'human');
+}
+
+function commandLabel(change: GraphChange): string {
+  if (sourceKindOf(change) === 'agent') {
+    return COMMAND_LABELS[change.command] ?? change.command;
+  }
+  return HUMAN_COMMAND_LABELS[change.command] ?? COMMAND_LABELS[change.command] ?? change.command;
+}
+
+function formatTime(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit',
+  }).format(date);
+}
+
 export function GraphChangeReview({ ws, rules, readOnly, onCommand }: {
   ws: GraphSnapshot;
   rules: GraphRules;
@@ -44,6 +101,13 @@ export function GraphChangeReview({ ws, rules, readOnly, onCommand }: {
   const [busyId, setBusyId] = useState<string | null>(null);
   const accepted = ws.changes.filter((change) => change.actor === 'agent'
     && change.review_state === 'accepted').length;
+  // 历史 = 已落账的变更（含程序/人工来源）。待确认的 Agent 提案仍在上方复核，
+  // 这里不重复列出，避免同一提案出现两次。
+  const history = ws.changes
+    .filter((change) => change.review_state !== 'pending'
+      && !HISTORY_HIDDEN_COMMANDS.has(change.command))
+    .slice()
+    .reverse();
 
   async function run(change: GraphChange, command: Parameters<GraphCommandRunner>[0]) {
     if (busyId) return;
@@ -101,7 +165,7 @@ export function GraphChangeReview({ ws, rules, readOnly, onCommand }: {
       ) : (
         <ul className="graph-review-list">
           {ws.pending_changes.map((change) => {
-            const sourceKind = change.source_kind ?? (change.actor === 'agent' ? 'agent' : 'human');
+            const sourceKind = sourceKindOf(change);
             return (
               <li key={change.id} className="graph-review-item">
                 <header>
@@ -135,6 +199,56 @@ export function GraphChangeReview({ ws, rules, readOnly, onCommand }: {
           })}
         </ul>
       )}
+
+      <details className="graph-review-history" open={history.length > 0}>
+        <summary>
+          变更历史 <span className="muted">（{history.length}）</span>
+        </summary>
+        {history.length === 0 ? (
+          <p className="muted">还没有已落账的变更。</p>
+        ) : (
+          <ul className="graph-review-list" aria-label="变更历史">
+            {history.map((change) => {
+              const sourceKind = sourceKindOf(change);
+              const reverted = change.review_state === 'reverted';
+              return (
+                <li key={change.id} className="graph-review-item graph-review-item-history">
+                  <header>
+                    <strong>{commandLabel(change)}</strong>
+                    <span className={`agent-badge agent-${sourceKind === 'agent' ? 'accepted' : 'pending'}`}
+                      style={{ marginLeft: 6 }} data-source-kind={sourceKind}>
+                      {SOURCE_KIND_LABEL[sourceKind]}
+                    </span>
+                    {reverted ? <span className="muted" style={{ marginLeft: 6 }}>已撤回</span> : null}
+                    <span className="muted" style={{ marginLeft: 6 }}>
+                      {formatTime(change.created_at)}
+                    </span>
+                  </header>
+                  {change.diff.length > 0 ? (
+                    <ul className="graph-review-diff">
+                      {change.diff.slice(0, 5).map((entry) => (
+                        <li key={`${entry.target}-${entry.id}`}>{describeDiffEntry(entry, ws, rules)}</li>
+                      ))}
+                      {change.diff.length > 5 ? (
+                        <li className="muted">另有 {change.diff.length - 5} 项…</li>
+                      ) : null}
+                    </ul>
+                  ) : null}
+                  {errors[change.id] ? (
+                    <p role="alert" className="graph-error-inline">错误：{errors[change.id]}</p>
+                  ) : null}
+                  {!reverted ? (
+                    <div className="graph-form-actions">
+                      <button type="button" disabled={readOnly || busyId !== null}
+                        onClick={() => void run(change, { type: 'revert_change', change_id: change.id })}>撤回</button>
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </details>
     </section>
   );
 }

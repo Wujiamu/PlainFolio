@@ -106,7 +106,7 @@ if dist.is_dir():
             response.headers["Expires"] = "0"
         return response
 
-    @app.get("/{full_path:path}", include_in_schema=False)
+    @app.get("/{full_path:path}", include_in_schema=False, dependencies=[Depends(guard)])
     async def spa_fallback(full_path: str):
         """Serve the single-page shell; unknown /api paths stay 404 JSON."""
         if full_path.startswith("api/"):

@@ -24,6 +24,7 @@ import {
 import type {
   AmountCandidateSearch, ClaimCategory, ClaimCommand, ClaimCommandRunner, ClaimGroup, ClaimItem,
   ClaimSnapshot, ClaimSource, CommandResult, Currency,
+  PendingClaimChange, PendingClaimGroupChange,
 } from './types';
 
 const CLAIM_CATEGORY_SET = new Set<string>([
@@ -47,6 +48,26 @@ interface DeleteTarget {
 
 function timeLabel(iso: string): string {
   return new Date(iso).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+}
+
+function GroupProposalDetails({ before, after }: { before: ClaimGroup | null; after: ClaimGroup }) {
+  const fields = [
+    ['名称', before?.title, after.title],
+    ['币种', before?.currency, after.currency],
+    ['计入全案总计', before ? (before.include_in_total ? '计入' : '不计入') : undefined,
+      after.include_in_total ? '计入' : '不计入'],
+    ['备注', before?.note, after.note],
+  ];
+  return <dl className="claims-diff">
+    {fields.filter(([, previous, next]) => previous !== next).map(([label, previous, next]) => (
+      <div key={label}><dt>{label}</dt><dd>{previous === undefined ? (next || '—')
+        : `${previous || '—'} → ${next || '—'}`}</dd></div>
+    ))}
+  </dl>;
+}
+
+function isGroupProposal(change: PendingClaimChange | PendingClaimGroupChange): change is PendingClaimGroupChange {
+  return change.command === 'add_group' || change.command === 'update_group';
 }
 
 export function ClaimsPanel({
@@ -74,6 +95,8 @@ export function ClaimsPanel({
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [locatedItemId, setLocatedItemId] = useState<string | null>(null);
+  const reviewQueue = [...snapshot.pending_changes, ...(snapshot.pending_group_changes ?? [])]
+    .sort((first, second) => first.seq - second.seq);
 
   useEffect(() => {
     if (!snapshot.groups.some((group) => group.id === selectedGroupId)) {
@@ -306,7 +329,7 @@ export function ClaimsPanel({
             <ul className="claims-group-list">
               {snapshot.groups.map((entry, index) => {
                 const entrySubtotal = snapshot.group_subtotals[entry.id] ?? 0;
-                const pendingCount = snapshot.pending_changes.filter((change) => change.group_id === entry.id).length;
+                const pendingCount = reviewQueue.filter((change) => change.group_id === entry.id).length;
                 return (
                   <li key={entry.id} className={entry.id === group?.id ? 'is-selected' : undefined}>
                     <button type="button" className="claims-group-select"
@@ -498,22 +521,25 @@ export function ClaimsPanel({
 
         <aside className="claims-review" aria-label="Agent 待确认修改">
           <h2>Agent 待确认修改</h2>
-          {snapshot.pending_changes.length === 0 ? (
+          {reviewQueue.length === 0 ? (
             <p className="muted">没有待确认的 Agent 修改。</p>
           ) : (
             <ul className="claims-review-list">
-              {snapshot.pending_changes.map((change) => {
+              {reviewQueue.map((change) => {
                 const changeGroup = snapshot.groups.find((entry) => entry.id === change.group_id);
                 const currency = changeGroup?.currency ?? 'CNY';
+                const groupProposal = isGroupProposal(change);
                 return (
                   <li key={change.id} className="claims-review-item" data-testid="claim-review-item">
                     <header>
-                      <strong>{change.command === 'add_item' ? '新增金额项' : '修改金额项'}</strong>
+                      <strong>{groupProposal ? (change.command === 'add_group' ? '新增分组' : '修改分组')
+                        : (change.command === 'add_item' ? '新增金额项' : '修改金额项')}</strong>
                       <span className="agent-badge agent-pending">待确认</span>
                       <span className="muted">{change.group_title} · {timeLabel(change.created_at)}</span>
                     </header>
                     <p className="claims-review-title">{change.after.title}</p>
-                    <dl className="claims-diff">
+                    {groupProposal ? <GroupProposalDetails before={change.before} after={change.after} />
+                      : <dl className="claims-diff">
                       {change.before ? (
                         <>
                           {change.before.title !== change.after.title ? (
@@ -547,7 +573,7 @@ export function ClaimsPanel({
                           </button>
                         ) : '未附出处'}
                       </dd></div>
-                    </dl>
+                    </dl>}
                     <div className="work-actions">
                       <button type="button" aria-label={`确认「${change.after.title}」`} disabled={readOnly}
                               onClick={() => { void run({ type: 'accept_change', change_id: change.id }); }}>确认</button>

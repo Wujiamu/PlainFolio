@@ -243,6 +243,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fragment-key", required=True)
     p.add_argument("--parent-id")
     p.add_argument("--before-node-id")
+    p.add_argument("--request-key", required=True)
     # 审查：P3 入口覆盖——普通编辑、移动、删除、关系与业务关联。
     p = add("progress-update-node", "修改进度节点（CAS）")
     p.add_argument("--case-id", required=True)
@@ -407,6 +408,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--target-id", required=True)
     p.add_argument("--profile", choices=["client", "court"], required=True)
     p.add_argument("--snapshot-id")
+    p.add_argument("--layer", action="append", dest="relation_kinds",
+                   help="只导出这些图层关系类型（可重复；缺省不按图层过滤）")
+    p.add_argument("--include-disputed", action="store_true", dest="include_disputed")
+    p.add_argument("--currency", help="只导出该币种资金边（缺省不按币种过滤）")
+    p.add_argument("--exclude-suspected", action="append", dest="excluded_suspected",
+                   help="排除本图当庭范围内的待查关系（可重复）")
 
     # 诉请金额（actor=agent, entry=cli）；确认/撤回不在此提供。
     p = add("claims", "读取案件诉请金额快照")
@@ -550,10 +557,7 @@ def dispatch(args: argparse.Namespace) -> Any:
                 analysis_id=_uuid(args.analysis_id) if args.analysis_id else None,
                 expected_revision=args.expected_revision)
         if args.command == "review-analysis":
-            return analysis.review_analysis(
-                session, case_id=_uuid(args.case_id), analysis_id=_uuid(args.analysis_id),
-                version_id=_uuid(args.version_id), expected_revision=args.expected_revision,
-                review_status=ReviewStatus(args.review_status))
+            raise WorkbenchError(ErrorCode.FORBIDDEN, "请由承办人在网页复核分析")
         if args.command == "list-analyses":
             return analysis.list_analyses(session, case_id=_uuid(args.case_id),
                                           offset=args.offset, limit=args.limit)
@@ -606,9 +610,13 @@ def dispatch(args: argparse.Namespace) -> Any:
 
             settings = load_settings()
             pg_bin = resolve_pg_bin(settings=settings)
+            # pg_restore must create schema objects, so run it with the
+            # migration role.  restore_backup verifies the application role URL
+            # names the same database, which is where the audit row below lands.
             result = backup.restore_backup(
                 Path(args.destination), data_root=Path(args.data_root),
                 database_url=settings.database_url,
+                migration_url=settings.migration_url,
                 pg_bin=str(pg_bin) if pg_bin else None)
             audit.record(session, operation="backup.restore", target_type="backup",
                          target_id=result["database_sha256"], commit=True)
@@ -648,7 +656,8 @@ def dispatch(args: argparse.Namespace) -> Any:
             payload = InsertFragmentInput(
                 case_id=_uuid(args.case_id), fragment_key=args.fragment_key,
                 parent_id=_uuid(args.parent_id) if args.parent_id else None,
-                before_node_id=_uuid(args.before_node_id) if args.before_node_id else None)
+                before_node_id=_uuid(args.before_node_id) if args.before_node_id else None,
+                request_key=args.request_key)
             return progress.insert_fragment(session, payload, actor="agent", entry="cli")
         if args.command == "progress-update-node":
             from . import progress
@@ -891,9 +900,18 @@ def dispatch(args: argparse.Namespace) -> Any:
             return evidence_catalog.import_catalog(session, payload, actor="agent", entry="cli")
         if args.command == "export-chart-audit-bundle":
             from . import chart_export
+            relation_kinds = chart_export.normalize_relation_kinds(args.relation_kinds)
+            scope = None
+            if (relation_kinds is not None or args.currency is not None
+                    or args.include_disputed):
+                scope = chart_export.ChartGraphScope(
+                    relation_kinds=relation_kinds, include_disputed=args.include_disputed,
+                    currency=args.currency)
             request = chart_export.ChartRequest(
                 chart_type=args.chart_type, target_id=_uuid(args.target_id), profile=args.profile,
                 snapshot_id=_uuid(args.snapshot_id) if args.snapshot_id is not None else None,
+                excluded_suspected=[_uuid(item) for item in args.excluded_suspected or []],
+                graph_scope=scope,
             )
             return chart_export.build_chart_audit_bundle(session, _uuid(args.case_id), request)
 

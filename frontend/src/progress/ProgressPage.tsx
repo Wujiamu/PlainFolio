@@ -41,8 +41,8 @@ export default function ProgressPrototypePage() {
   const undoRef = useRef(createUndoStacks());
   const timeLogRef = useRef(createTimeLog({ caseId: 'case-demo' }));
   const [zone, setZone] = useState<UndoZone>('graph');
-  const [undoTick, setUndoTick] = useState(0);
-  const [timeTick, setTimeTick] = useState(0);
+  const [, setUndoTick] = useState(0);
+  const [, setTimeTick] = useState(0);
   const [timeOpen, setTimeOpen] = useState(false);
   const { snapshot, rules, notice, conflict, execute, refresh, dismissNotice, dismissConflict }
     = useCaseProgress(executor);

@@ -88,6 +88,25 @@ describe('claims httpExecutor', () => {
     expect(result.totals_by_currency[0].total_cents).toBe(128000000);
   });
 
+  it('keeps staged group changes as reviewable before-and-after values', async () => {
+    const before = snapshot().groups[0];
+    const after = { ...before, currency: 'USD', include_in_total: false, note: '另行计算' };
+    route(withLookups({
+      ['GET /api/v1/cases/' + CASE + '/claims']: () => jsonResponse(snapshot({
+        pending_count: 1,
+        pending_changes: [{ id: 'group-change', seq: 2, command: 'update_group', created_at: before.created_at,
+          diff: [{ target: 'group', id: GROUP, before, after }] }],
+      })),
+    }));
+    const loaded = await createHttpClaimSource(CASE).load();
+    expect(loaded.pending_group_changes).toEqual([expect.objectContaining({
+      id: 'group-change', command: 'update_group',
+      before: expect.objectContaining({ currency: 'CNY', include_in_total: true }),
+      after: expect.objectContaining({ currency: 'USD', include_in_total: false, note: '另行计算' }),
+    })]);
+    expect(loaded.groups[0].currency).toBe('CNY');
+  });
+
   it('reads amount candidates from the real GET and keeps null for unrepresentable cents', async () => {
     route({
       [`GET /api/v1/cases/${CASE}/claims/amount-candidates?query=%E5%90%88%E5%90%8C`]: () => jsonResponse({

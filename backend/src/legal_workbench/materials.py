@@ -1,7 +1,9 @@
 """Materials: classification, display names, working copies and version registration."""
 from __future__ import annotations
 
+import logging
 import re
+import time
 import uuid
 from pathlib import Path
 
@@ -9,9 +11,9 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import audit, cases, models, text_diff
+from . import audit, cases, file_format, models, search, text_diff
 from .coverage import coverage_for_version, latest_run, run_coverage
-from .db import begin_write, update_with_revision
+from .db import begin_exclusive, begin_write, get_session_factory, update_with_revision
 from .errors import ErrorCode, WorkbenchError
 from .schemas import (Coverage, DiffBlockOut, DiffInlineSpanOut, DiffSummaryOut,
                       FileVersionDiffOutput, FileVersionDiffSideOut, FileVersionSummary,
@@ -108,7 +110,7 @@ def _stored_extension(stored_relative: str) -> str:
     return suffix if _REAL_SUFFIX.match(suffix) else ".bin"
 
 
-def working_copy_name(display_name: str, stored_relative: str) -> str:
+def working_copy_name(display_name: str, stored_relative: str, *, extension: str | None = None) -> str:
     """Build a working-copy filename whose type comes from the stored object.
 
     Two earlier attempts were both wrong.  ``合同.docx（工作副本）`` left the marker
@@ -128,7 +130,7 @@ def working_copy_name(display_name: str, stored_relative: str) -> str:
     ``改名后``          (DOCX) -> ``改名后（工作副本）.docx``
     """
     stem = safe_name(display_name.strip() or "工作副本")
-    extension = _stored_extension(stored_relative)
+    extension = extension or _stored_extension(stored_relative)
     suffix = _safe_suffix(stem)
     if suffix and suffix.lower() == extension.lower():
         stem = stem[: -len(suffix)]
@@ -150,7 +152,8 @@ def create_working_copy(session: Session, storage: Storage, *, case_id: uuid.UUI
     if display_name is None:
         material = session.get(models.Material, version.material_id)
         display_name = material.display_name if material is not None else ""
-    name = working_copy_name(display_name or "", stored.relative_path)
+    name = working_copy_name(display_name or "", stored.relative_path,
+                             extension=file_format.version_suffix(session, version, stored))
     working_id = uuid.uuid4()
     copied = storage.copy_to_working(case_id, working_id, stored.relative_path, name)
     begin_write(session)
@@ -178,6 +181,87 @@ def _working_copy_or_error(session: Session, case_id: uuid.UUID,
     return working
 
 
+logger = logging.getLogger(__name__)
+
+_COMMIT_PROBE_ATTEMPTS = 3
+_COMMIT_PROBE_DELAY_SECONDS = 0.2
+
+
+def _safe_rollback(session: Session) -> None:
+    """Roll back without masking the failure that brought us here."""
+    try:
+        session.rollback()
+    except Exception:  # noqa: BLE001 - the original exception outranks this one
+        logger.warning("回滚失败，保留原始异常", exc_info=True)
+
+
+def _version_row_exists(case_id: uuid.UUID, version_id: uuid.UUID) -> bool:
+    """One probe on a *fresh* connection: is our exact version row visible yet?"""
+    session = None
+    try:
+        session = get_session_factory()()
+        return session.execute(
+            select(models.FileVersion.id).where(
+                models.FileVersion.id == version_id,
+                models.FileVersion.case_id == case_id,
+            )
+        ).scalar_one_or_none() is not None
+    finally:
+        if session is not None:
+            session.close()
+
+
+def _register_landed(case_id: uuid.UUID, version_id: uuid.UUID) -> bool:
+    """Did the failed registration commit actually land?
+
+    Only a positive answer is authoritative.  A fresh connection that cannot
+    see the row yet may simply be racing a commit that is still finishing (or be
+    unable to read at all), so a negative answer is retried and then reported as
+    *unknown* — never as "safe to delete".  Mirrors ``analysis._commit_landed``.
+    """
+    for attempt in range(_COMMIT_PROBE_ATTEMPTS):
+        try:
+            if _version_row_exists(case_id, version_id):
+                return True
+        except Exception:  # noqa: BLE001 - an unreadable probe is not evidence
+            logger.warning("无法独立确认文件版本是否已提交 version_id=%s", version_id)
+            return False
+        if attempt + 1 < _COMMIT_PROBE_ATTEMPTS:
+            time.sleep(_COMMIT_PROBE_DELAY_SECONDS)
+    return False
+
+
+def _discard_unreferenced(session: Session, storage: Storage, case_id: uuid.UUID,
+                          relative_path: str) -> None:
+    """Remove a file this attempt created, but only when nothing references it.
+
+    Reuses the import cleanup's maintenance mutex: the exclusive advisory lock
+    serializes with a backup snapshot and with other writers, and the reference
+    check plus the delete both happen while that lock is held, so a concurrent
+    writer that adopted the same path (or a backup about to snapshot it) cannot
+    race the removal into deleting a live object.  If the check cannot be
+    completed the bytes are kept rather than risking a referenced file.
+    """
+    try:
+        session.rollback()
+        begin_exclusive(session)
+        still_used = session.execute(
+            select(models.StoredObject.id).where(
+                models.StoredObject.case_id == case_id,
+                models.StoredObject.relative_path == relative_path,
+            )
+        ).first()
+        if still_used is None:
+            storage.delete_unpublished(relative_path)
+        session.commit()
+    except Exception:  # noqa: BLE001 - cleanup must never mask the real failure
+        logger.exception("登记失败后的清理未完成，保留文件 path=%s", relative_path)
+        try:
+            session.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def register_file_version(session: Session, storage: Storage, *, case_id: uuid.UUID,
                           working_copy_id: uuid.UUID, expected_revision: int) -> tuple[uuid.UUID, uuid.UUID]:
     cases.lock_case_writable(session, case_id)
@@ -201,78 +285,60 @@ def register_file_version(session: Session, storage: Storage, *, case_id: uuid.U
         raise WorkbenchError(ErrorCode.CONFLICT, "工作副本已变化，请刷新后重试",
                              {"working_copy_id": str(working_copy_id),
                               "expected_revision": expected_revision})
-    staged = storage.stage_path(path, original_name=working.display_name)
-    # One StoredObject per (case, sha256): identical bytes must reuse the existing
-    # row instead of inserting a duplicate that the unique constraint rejects.
-    existing_object = session.execute(
-        select(models.StoredObject).where(models.StoredObject.case_id == case_id,
-                                          models.StoredObject.sha256 == staged.sha256)
-    ).scalar_one_or_none()
+    base = session.get(models.FileVersion, working.base_version_id)
+    base_object = session.get(models.StoredObject, base.stored_object_id)
+    extension = file_format.version_suffix(session, base, base_object)
+    staged = storage.stage_path(path, original_name=f"version{extension}")
     version_id = uuid.uuid4()
-    latest = session.execute(
-        select(models.FileVersion)
-        .where(models.FileVersion.case_id == case_id,
-               models.FileVersion.material_id == working.material_id)
-        .order_by(models.FileVersion.created_at.desc(), models.FileVersion.id)
-    ).scalars().first()
-    published = None
-    if existing_object is not None:
-        if not storage.verify(existing_object.relative_path, existing_object.sha256,
-                              existing_object.size):
-            # Roll back rather than commit: committing here kept the revision bump
-            # from the CAS above, so a failed registration consumed a revision.
-            # The integrity flag is re-applied in its own transaction below.
+    created_path: str | None = None
+    try:
+        stored = session.execute(select(models.StoredObject).where(
+            models.StoredObject.case_id == case_id,
+            models.StoredObject.sha256 == staged.sha256,
+        )).scalar_one_or_none()
+        if stored is None:
+            relative_path = storage.version_relative(case_id, version_id, staged.extension)
+            if not storage.managed_path(relative_path).exists():
+                created_path = relative_path
+            published = storage.publish_version(case_id, version_id, staged)
+            created_path = published.relative_path if published.created else None
+            stored = models.StoredObject(
+                id=uuid.uuid4(), case_id=case_id, sha256=published.sha256,
+                size=published.size, relative_path=published.relative_path,
+            )
+            try:
+                with session.begin_nested():
+                    session.add(stored)
+                    session.flush()
+            except IntegrityError:
+                adopted = session.execute(select(models.StoredObject).where(
+                    models.StoredObject.case_id == case_id,
+                    models.StoredObject.sha256 == staged.sha256,
+                )).scalar_one_or_none()
+                if adopted is None:
+                    raise
+                stored = adopted
+                if created_path and created_path != stored.relative_path:
+                    storage.delete_unpublished(created_path)
+                    created_path = None
+        if not storage.verify(stored.relative_path, stored.sha256, stored.size):
+            stored_id = stored.id
             session.rollback()
-            storage.discard(staged)
-            marker = session.get(models.StoredObject, existing_object.id)
+            marker = session.get(models.StoredObject, stored_id)
             if marker is not None:
                 begin_write(session)
                 marker.integrity_status = "integrity_error"
                 session.commit()
-            raise WorkbenchError(ErrorCode.INTEGRITY_ERROR, "既有同内容对象校验失败",
-                                 {"stored_object_id": str(existing_object.id)})
+            raise WorkbenchError(ErrorCode.INTEGRITY_ERROR, "已发布对象校验失败",
+                                 {"stored_object_id": str(stored_id)})
         storage.discard(staged)
-        stored = existing_object
-    else:
-        published = storage.publish_version(case_id, version_id, staged)
-        stored = models.StoredObject(
-            id=uuid.uuid4(), case_id=case_id, sha256=published.sha256, size=published.size,
-            relative_path=published.relative_path,
+        version = models.FileVersion(
+            id=version_id, case_id=case_id, material_id=working.material_id,
+            stored_object_id=stored.id, kind="working", parent_version_id=working.base_version_id,
         )
-        try:
-            # Two working copies of the same material can be edited to identical
-            # bytes.  Their CAS locks are different rows, so both reach this insert
-            # and one hits uq_stored_objects_case_sha.  A savepoint keeps that from
-            # poisoning the transaction; the loser reuses the winner's object and
-            # still gets its own version and parse job.
-            with session.begin_nested():
-                session.add(stored)
-                session.flush()
-        except IntegrityError:
-            stored = session.execute(
-                select(models.StoredObject).where(
-                    models.StoredObject.case_id == case_id,
-                    models.StoredObject.sha256 == published.sha256)
-            ).scalar_one()
-            if published.relative_path != stored.relative_path:
-                storage.delete_unpublished(published.relative_path)
-            if not storage.verify(stored.relative_path, stored.sha256, stored.size):
-                session.rollback()
-                begin_write(session)
-                marker = session.get(models.StoredObject, stored.id)
-                if marker is not None:
-                    marker.integrity_status = "integrity_error"
-                    session.commit()
-                raise WorkbenchError(ErrorCode.INTEGRITY_ERROR, "既有同内容对象校验失败",
-                                     {"stored_object_id": str(stored.id)})
-    version = models.FileVersion(
-        id=version_id, case_id=case_id, material_id=working.material_id,
-        stored_object_id=stored.id, kind="working",
-        parent_version_id=latest.id if latest else working.base_version_id,
-    )
-    session.add(version)
-    session.flush()
-    try:
+        session.add(version)
+        session.flush()
+        working.base_version_id = version.id
         from .parsing.pipeline import create_parse_run
         # commit=False: the run and its job must land in the same transaction as
         # the revision bump and the new version.  create_parse_run committing on
@@ -282,14 +348,39 @@ def register_file_version(session: Session, storage: Storage, *, case_id: uuid.U
                                            file_version_id=version.id, commit=False)
         audit.record(session, operation="file_version.register",
                      target_type="file_version", target_id=version.id, case_id=case_id)
-        session.commit()
+        # Flush every insert before the commit so a constraint/DB failure here is
+        # a definite pre-commit failure we can clean up, not an ambiguous commit.
+        session.flush()
     except BaseException:
-        # Any later failure must not leave the published file behind.
-        session.rollback()
-        if published is not None:
-            storage.delete_unpublished(published.relative_path)
+        # Known pre-commit failure: roll back, then remove only this attempt's own
+        # published file (and only when nothing references it).
+        _safe_rollback(session)
+        try:
+            storage.discard(staged)
+        except OSError:
+            logger.exception("登记失败后的暂存清理未完成")
+        if created_path is not None:
+            _discard_unreferenced(session, storage, case_id, created_path)
         raise
-    return version.id, job_id
+    try:
+        session.commit()
+    except BaseException as exc:
+        _safe_rollback(session)
+        if _register_landed(case_id, version_id):
+            # The commit did land; the error was only a lost confirmation.
+            logger.warning("登记提交已落库但确认丢失，按成功返回 version_id=%s", version_id)
+            return version_id, job_id
+        logger.warning("登记结果未决，保留版本文件 version_id=%s path=%s",
+                       version_id, created_path)
+        raise WorkbenchError(
+            ErrorCode.INTERNAL_ERROR,
+            "登记结果未决：数据库未确认本次版本是否已提交，文件已保留。"
+            "请先查看该材料版本，确认未提交后再重试。",
+            {"file_version_id": str(version_id),
+             "working_copy_id": str(working_copy_id),
+             "committed": "unknown"},
+        ) from exc
+    return version_id, job_id
 
 
 def _coverage_for(session: Session, version: models.FileVersion | None) -> Coverage:
@@ -354,10 +445,6 @@ def list_materials(session: Session, *, case_id: uuid.UUID, category: str | None
     return items, total, case_total, categories
 
 
-def _unit_sort_key(unit_key: str) -> list[int | str]:
-    return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", unit_key)]
-
-
 def _version_segments_for_diff(
     session: Session, version: models.FileVersion
 ) -> tuple[str, list[tuple[str, str]]]:
@@ -379,7 +466,7 @@ def _version_segments_for_diff(
         .join(models.ParseUnit, models.Segment.parse_unit_id == models.ParseUnit.id)
         .where(models.Segment.parse_run_id == run_id)
     ).all()
-    ordered = sorted(rows, key=lambda row: _unit_sort_key(row[1]))
+    ordered = sorted(rows, key=lambda row: search.document_unit_order(row[1], row[0].locator))
     return parse_status, [(unit_key, seg.text) for seg, unit_key in ordered]
 
 

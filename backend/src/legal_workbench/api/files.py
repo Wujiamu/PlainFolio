@@ -5,7 +5,6 @@ else is an attachment; HTML, SVG and other active content never render inline.
 """
 from __future__ import annotations
 
-import re
 from io import BytesIO
 
 import pypdfium2 as pdfium
@@ -19,9 +18,12 @@ from PIL import Image, ImageDraw
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import models
+from .. import file_format, models, search
 from ..errors import ErrorCode, WorkbenchError
 from ..pdf_preview import pdf_lock
+# The annotation service owns the definition of "can hold more than one frame";
+# preview, save and export must all address the same frame set.
+from ..source_notes import MULTI_FRAME_IMAGE_SUFFIXES
 from ..schemas import GetOriginalOutput
 from ..storage import Storage, safe_name
 from .deps import Guarded, get_db, get_storage
@@ -62,10 +64,6 @@ def _stored_or_error(session: Session, version: models.FileVersion) -> models.St
     return stored
 
 
-def _suffix(stored: models.StoredObject) -> str:
-    return PurePosixPath(stored.relative_path).suffix.lower()
-
-
 def _content_disposition(kind: str, name: str) -> str:
     """ASCII fallback plus RFC 5987 form; the header never carries raw user text."""
     clean = safe_name(name)
@@ -91,7 +89,7 @@ def get_original(case_id: str, material_id: str,
                              {"material_id": material_id})
     if material.original_file_version_id is None:
         raise WorkbenchError(ErrorCode.NOT_FOUND, "材料尚无原件版本",
-                             {"material_id": material_id})
+                             {"material_id": material_id, "reason": "no_original_version"})
     version = _version_or_error(session, case_uuid, material.original_file_version_id)
     stored = _stored_or_error(session, version)
     return GetOriginalOutput(
@@ -113,16 +111,14 @@ def _extracted_text(session: Session, version: models.FileVersion) -> str | None
     if version.active_parse_run_id is None:
         return None
     segments = session.execute(
-        select(models.Segment)
+        select(models.Segment, models.ParseUnit.unit_key)
         .join(models.ParseUnit, models.Segment.parse_unit_id == models.ParseUnit.id)
         .where(models.Segment.parse_run_id == version.active_parse_run_id)
-    ).scalars().all()
+    ).all()
     if not segments:
         return None
-    ordered = sorted(segments, key=lambda row: [int(part) if part.isdigit() else part
-                                                for part in re.split(r"(\d+)",
-                                                                     row.locator.get("unit_key", ""))])
-    return "\n\n".join(row.text for row in ordered)
+    segments.sort(key=lambda row: search.document_unit_order(row[1], row[0].locator))
+    return "\n\n".join(row.text for row, _ in segments)
 
 
 @router.get("/file-versions/{file_version_id}/preview")
@@ -135,13 +131,15 @@ def preview_file_version(case_id: str, file_version_id: str,
     stored = _stored_or_error(session, version)
     _check_readable(storage, stored)
     path = storage.managed_path(stored.relative_path)
-    suffix = _suffix(stored)
+    suffix = file_format.version_suffix(session, version, stored)
     if suffix == ".pdf":
         return FileResponse(path, media_type="application/pdf",
                             headers={"Content-Disposition": "inline"})
-    if suffix in {".tif", ".tiff", ".bmp"} or (frame is not None and suffix in INLINE_IMAGE_TYPES):
+    if suffix in {".tif", ".tiff", ".bmp"} or (frame is not None and suffix in MULTI_FRAME_IMAGE_SUFFIXES):
         try:
             with Image.open(path) as image:
+                if frame is not None and frame >= getattr(image, "n_frames", 1):
+                    raise WorkbenchError(ErrorCode.INVALID_INPUT, "标注帧号超出图片范围")
                 image.seek(frame or 0)
                 if image.width * image.height > 50_000_000:
                     raise WorkbenchError(ErrorCode.UNSUPPORTED_FORMAT, "图片过大，请下载查看")
@@ -150,10 +148,14 @@ def preview_file_version(case_id: str, file_version_id: str,
                 image.convert("RGB").save(output, format="PNG")
         except (EOFError, OSError, Image.DecompressionBombError) as exc:
             raise WorkbenchError(ErrorCode.UNSUPPORTED_FORMAT, "无法读取图片帧") from exc
-        return Response(output.getvalue(), media_type="image/png")
+        return Response(output.getvalue(), media_type="image/png",
+                        headers={"Content-Security-Policy": "default-src 'none'"})
     if suffix in INLINE_IMAGE_TYPES:
+        if frame is not None:
+            raise WorkbenchError(ErrorCode.INVALID_INPUT, "帧号仅适用于多帧图片")
         return FileResponse(path, media_type=INLINE_IMAGE_TYPES[suffix],
-                            headers={"Content-Disposition": "inline"})
+                            headers={"Content-Disposition": "inline",
+                                     "Content-Security-Policy": "default-src 'none'"})
     if suffix in INLINE_TEXT_SUFFIXES:
         if stored.size > MAX_INLINE_TEXT_BYTES:
             raise WorkbenchError(
@@ -182,7 +184,7 @@ def preview_pdf_page(case_id: str, file_version_id: str, page: int = Query(ge=1)
                      storage: Storage = Depends(get_storage)) -> Response:
     version = _version_or_error(session, uuid_of(case_id), uuid_of(file_version_id))
     stored = _stored_or_error(session, version)
-    if _suffix(stored) != ".pdf":
+    if file_format.version_suffix(session, version, stored) != ".pdf":
         raise WorkbenchError(ErrorCode.UNSUPPORTED_FORMAT, "只有 PDF 支持按页预览")
     _check_readable(storage, stored)
     path = storage.managed_path(stored.relative_path)
@@ -213,6 +215,7 @@ def export_boxed_excerpt(
     case_id: str,
     file_version_id: str,
     page: int | None = Query(None, ge=1),
+    frame: int | None = Query(None, ge=0),
     x: float = Query(ge=0.0, le=1.0),
     y: float = Query(ge=0.0, le=1.0),
     w: float = Query(gt=0.0, le=1.0),
@@ -220,17 +223,21 @@ def export_boxed_excerpt(
     session: Session = Depends(get_db),
     storage: Storage = Depends(get_storage),
 ) -> Response:
-    """TP-3.10: 在原件 PDF 页或图像上绘制红色定位框并导出 PNG。"""
+    """TP-3.10: 在原件 PDF 页或图像帧上绘制红色定位框并导出 PNG。"""
     if x + w > 1.0001 or y + h > 1.0001:
         raise WorkbenchError(ErrorCode.INVALID_INPUT, "框选坐标超出归一化 [0, 1] 边界")
+    if page is not None and frame is not None:
+        raise WorkbenchError(ErrorCode.INVALID_INPUT, "页码与图片帧号不能同时指定")
     version = _version_or_error(session, uuid_of(case_id, "case_id"), uuid_of(file_version_id, "file_version_id"))
     stored = _stored_or_error(session, version)
     _check_readable(storage, stored)
     path = storage.managed_path(stored.relative_path)
-    suffix = _suffix(stored)
+    suffix = file_format.version_suffix(session, version, stored)
 
     pil_img: Image.Image
     if suffix == ".pdf":
+        if frame is not None:
+            raise WorkbenchError(ErrorCode.INVALID_INPUT, "帧号仅适用于多帧图片")
         target_page = page or 1
         with pdf_lock:
             try:
@@ -250,8 +257,17 @@ def export_boxed_excerpt(
             except (pdfium.PdfiumError, ValueError, FileNotFoundError) as exc:
                 raise WorkbenchError(ErrorCode.UNSUPPORTED_FORMAT, "无法读取 PDF 页面") from exc
     elif suffix in INLINE_IMAGE_TYPES or suffix in {".tif", ".tiff", ".bmp"}:
+        # 页码只在 PDF 上有意义；误传到图片上必须报错，不能静默导出首帧。
+        if page is not None:
+            raise WorkbenchError(ErrorCode.INVALID_INPUT, "页码仅适用于 PDF")
+        if frame is not None and suffix not in MULTI_FRAME_IMAGE_SUFFIXES:
+            raise WorkbenchError(ErrorCode.INVALID_INPUT, "帧号仅适用于多帧图片")
         try:
             with Image.open(path) as src:
+                target_frame = frame or 0
+                if target_frame >= getattr(src, "n_frames", 1):
+                    raise WorkbenchError(ErrorCode.INVALID_INPUT, "标注帧号超出图片范围")
+                src.seek(target_frame)
                 if src.width * src.height > 50_000_000:
                     raise WorkbenchError(ErrorCode.UNSUPPORTED_FORMAT, "图片过大，无法导出摘录")
                 pil_img = src.convert("RGB")
@@ -270,11 +286,14 @@ def export_boxed_excerpt(
     draw.rectangle([x0, y0, x1, y1], outline=(220, 38, 38), width=stroke)
     out = BytesIO()
     pil_img.save(out, format="PNG")
+    # 图片按人读帧号命名（首帧 f1），PDF 保持页码命名。
+    filename = (f"excerpt-p{page or 1}.png" if suffix == ".pdf"
+                else f"excerpt-f{(frame or 0) + 1}.png")
     return Response(
         out.getvalue(),
         media_type="image/png",
         headers={
-            "Content-Disposition": _content_disposition("attachment", f"excerpt-p{page or 1}.png"),
+            "Content-Disposition": _content_disposition("attachment", filename),
             "X-Content-Type-Options": "nosniff",
         },
     )
@@ -289,7 +308,10 @@ def download_file_version(case_id: str, file_version_id: str,
     stored = _stored_or_error(session, version)
     _check_readable(storage, stored)
     material = session.get(models.Material, version.material_id)
-    name = material.display_name if material else f"{version.id}{_suffix(stored)}"
+    suffix = file_format.version_suffix(session, version, stored)
+    name = material.display_name if material else str(version.id)
+    if suffix != ".bin" and PurePosixPath(name).suffix.lower() != suffix:
+        name += suffix
     return FileResponse(
         storage.managed_path(stored.relative_path), media_type=ATTACHMENT_TYPE,
         headers={"Content-Disposition": _content_disposition("attachment", name),

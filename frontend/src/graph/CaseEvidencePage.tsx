@@ -2,17 +2,27 @@
  * 真实案件「证据目录」页签：与关系图共用同一份工作区快照（编号唯一来源），
  * 单独列出分组、条目、绑定与待确认复核；导入与 CSV 导出都走真实接口。
  */
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router';
+import { describeError } from '../api/client';
 import { AppBrand, ThemeSwitcher } from '../components/BrandMark';
 import { CaseNavBar } from '../components/CaseNavBar';
-import { evidenceApi } from '../api/endpoints';
+import { SourcePreview } from '../components/SourcePreview';
+import { evidenceApi, searchApi } from '../api/endpoints';
 import { EvidenceCatalogPanel } from './EvidenceCatalogPanel';
-import { EvidenceFactMatrixView } from './EvidenceFactMatrixView';
+import { EvidenceFactMatrixView, segmentRefId } from './EvidenceFactMatrixView';
 import { EvidenceImportPanel } from './EvidenceImportPanel';
 import { createHttpGraphSource } from './httpExecutor';
 import { useGraphWorkspace } from './useGraphWorkspace';
 import './graph.css';
+
+interface PreviewTarget {
+  versionId: string;
+  name: string;
+  page?: number;
+  segmentId?: string;
+  nonce: number;
+}
 
 export default function CaseEvidencePage() {
   const { caseId = '' } = useParams();
@@ -21,6 +31,7 @@ export default function CaseEvidencePage() {
 
 function CaseEvidence({ caseId }: { caseId: string }) {
   const [view, setView] = useState<'catalog' | 'matrix'>('catalog');
+  const [preview, setPreview] = useState<PreviewTarget | null>(null);
   const source = useMemo(() => createHttpGraphSource(caseId), [caseId]);
   const workspace = useGraphWorkspace({ caseId, source });
   const { snapshot: ws } = workspace;
@@ -28,6 +39,25 @@ function CaseEvidence({ caseId }: { caseId: string }) {
     ok: false as const, code: 'read_only' as const,
     message: '网页入口不以 Agent 身份写入。',
   }), []);
+
+  /** 矩阵单元格出处：seg:<uuid> 与裸 UUID 才按同案片段解析并打开 SourcePreview；自由文字无动作。 */
+  const openSourceRef = useCallback(async (sourceRef: string) => {
+    const segmentId = segmentRefId(sourceRef);
+    if (!segmentId) return;
+    try {
+      const hit = await searchApi.readSource(caseId, segmentId, 120);
+      const page = (hit.locator as { page?: number }).page;
+      setPreview((current: PreviewTarget | null) => ({
+        versionId: hit.file_version_id,
+        name: hit.display_name || '出处材料',
+        page: typeof page === 'number' ? page : undefined,
+        segmentId,
+        nonce: (current?.nonce ?? 0) + 1,
+      }));
+    } catch (cause) {
+      workspace.setError(describeError(cause) || '出处定位失败，可稍后重试。');
+    }
+  }, [caseId, workspace]);
 
   if (!ws) {
     if (workspace.loadError) {
@@ -106,9 +136,20 @@ function CaseEvidence({ caseId }: { caseId: string }) {
             )}
           />
         ) : (
-          <EvidenceFactMatrixView caseId={caseId} readOnly={ws.archived} />
+          <EvidenceFactMatrixView
+            caseId={caseId}
+            readOnly={ws.archived}
+            caseTitle={ws.case_title}
+            onOpenSource={(ref) => { void openSourceRef(ref); }}
+          />
         )}
       </main>
+      {preview ? (
+        <SourcePreview key={`${preview.versionId}-${preview.nonce}`} defaultOpen
+          caseId={caseId} versionId={preview.versionId}
+          name={preview.name} page={preview.page}
+          segmentId={preview.segmentId} archived={ws.archived} />
+      ) : null}
     </div>
   );
 }

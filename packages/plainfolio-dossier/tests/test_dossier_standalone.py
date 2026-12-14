@@ -24,15 +24,23 @@ import zipfile
 import anyio
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
-from PIL import Image
+from PIL import Image, ImageChops
+import pypdfium2 as pdfium
 from pypdf import PdfReader
 import pytest
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas as rl_canvas
 
 from plainfolio_dossier import (
+    BindingSpec,
+    CaseMeta,
     DossierError,
+    DossierResult,
+    DossierSpec,
+    GroupSpec,
+    ItemSpec,
     allowed_roots,
+    build_dossier,
     init_manifest,
     load_manifest,
     resolve_readable_file,
@@ -71,6 +79,86 @@ def _png_bytes(width: int = 320, height: int = 480) -> bytes:
     buf = io.BytesIO()
     Image.new("RGB", (width, height), (215, 232, 226)).save(buf, format="PNG")
     return buf.getvalue()
+
+
+def _two_frame_tiff_bytes() -> bytes:
+    """A two-page TIFF whose frames are unmistakably red then blue."""
+    frames = [
+        Image.new("RGB", (240, 320), (220, 20, 20)),
+        Image.new("RGB", (240, 320), (20, 20, 220)),
+    ]
+    buf = io.BytesIO()
+    frames[0].save(buf, format="TIFF", save_all=True, append_images=frames[1:])
+    return buf.getvalue()
+
+
+def _form_pdf_bytes(field_value: str) -> bytes:
+    """One page with an AcroForm text field holding ``field_value``."""
+    buf = io.BytesIO()
+    c = rl_canvas.Canvas(buf, pagesize=A4)
+    c.setFont("Helvetica", 12)
+    c.drawString(72, 760, "FORM-PAGE")
+    c.acroForm.textfield(
+        name="applicant",
+        value=field_value,
+        x=72, y=680, width=240, height=28,
+        fontName="Helvetica", fontSize=12,
+        borderStyle="inset", forceBorder=True,
+    )
+    c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+def _single_material_dossier(root: Path, material: Path, **binding_kwargs) -> DossierResult:
+    spec = DossierSpec(
+        case=CaseMeta(title="合成缺陷回归案"),
+        groups=[GroupSpec(title="合成组", items=[ItemSpec(
+            title="合成证据",
+            bindings=[BindingSpec(
+                file_path=material.relative_to(root).as_posix(),
+                material_name=material.name,
+                **binding_kwargs,
+            )],
+        )])],
+    )
+    return build_dossier(spec, allowed_roots=(root,))
+
+
+def _zip_entries(result: DossierResult) -> dict[str, bytes]:
+    with zipfile.ZipFile(io.BytesIO(result.zip_bytes)) as zf:
+        return {name: zf.read(name) for name in zf.namelist()}
+
+
+def _single_split_pdf(entries: dict[str, bytes]) -> bytes:
+    names = sorted(
+        name for name in entries
+        if name.startswith("02_分项证据材料/") and name.lower().endswith(".pdf")
+    )
+    assert len(names) == 1, names
+    return entries[names[0]]
+
+
+def _render_pdf_page(pdf_bytes: bytes, index: int = 0) -> Image.Image:
+    doc = pdfium.PdfDocument(pdf_bytes)
+    try:
+        page = doc[len(doc) - 1 if index < 0 else index]
+        try:
+            bitmap = page.render(scale=1.0)
+            try:
+                return bitmap.to_pil().convert("RGB")
+            finally:
+                bitmap.close()
+        finally:
+            page.close()
+    finally:
+        doc.close()
+
+
+def _center_pixel(image: Image.Image) -> tuple[int, int, int]:
+    pixel = image.getpixel((image.width // 2, image.height // 2))
+    assert isinstance(pixel, tuple)
+    return int(pixel[0]), int(pixel[1]), int(pixel[2])
 
 
 def _sha256(path: Path) -> str:
@@ -481,6 +569,144 @@ def test_cli_reports_business_errors_with_exit_code_two(tmp_path):
     assert not (case_dir / "空.zip").exists()
 
 
+def test_cli_build_and_validate_agree_on_illegal_page_ranges(tmp_path):
+    """validate 报 page_invalid 的清单，build 也必须同样拒绝，不写产物。"""
+    case_dir = (tmp_path / "case").resolve()
+    case_dir.mkdir()
+    files = _materials(case_dir)
+    relative = files["contract"].relative_to(case_dir).as_posix()
+
+    def manifest(page_start: object, page_end: object) -> str:
+        doc = {
+            "case": {"title": "虚构合同纠纷案"},
+            "groups": [{"title": "合同", "items": [{
+                "title": "采购合同",
+                "bindings": [{
+                    "file_path": relative,
+                    "material_name": "采购合同.pdf",
+                    "page_start": page_start,
+                    "page_end": page_end,
+                }],
+            }]}],
+        }
+        path = case_dir / "清单.json"
+        path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        return "清单.json"
+
+    for page_start, page_end, expected_code in (
+        (0, 1, "page_invalid"),
+        (-3, 1, "page_invalid"),
+        (2, 1, "page_range_inverted"),
+    ):
+        name = manifest(page_start, page_end)
+        validated = _cli(case_dir, "validate", "--manifest", name)
+        assert validated.returncode == 2, validated.stderr
+        codes = [issue["code"] for issue in json.loads(validated.stdout)["issues"]]
+        assert expected_code in codes, (page_start, page_end, codes)
+
+        output = case_dir / f"卷宗_{page_start}_{page_end}.zip"
+        built = _cli(case_dir, "build", "--manifest", name, "--output", output.name)
+        assert built.returncode == 2, built.stderr
+        assert built.stdout == ""
+        assert expected_code in built.stderr, built.stderr
+        # 非法页码范围必须在搬运输出前被拒：不得留下半个产物。
+        assert not output.exists()
+
+
+def test_build_dossier_rejects_illegal_page_range_like_validate(workdir):
+    """同源库入口也必须与 validate 同裁：0 / 负数 / 倒挂直接 invalid_input。"""
+    material = workdir / "双色双页.tiff"
+    material.write_bytes(_two_frame_tiff_bytes())
+
+    for page_start, page_end, issue_code in (
+        (0, 1, "page_invalid"),
+        (-1, None, "page_invalid"),
+        (2, 1, "page_range_inverted"),
+    ):
+        with pytest.raises(DossierError) as caught:
+            _single_material_dossier(workdir, material, page_start=page_start, page_end=page_end)
+        assert caught.value.code == "invalid_input"
+        assert caught.value.details["issue_code"] == issue_code
+
+
+# --- 3b. 多帧图片与 PDF 表单回归 --------------------------------------------
+
+def test_multiframe_tiff_page_two_binding_controls_merged_and_split(workdir):
+    material = workdir / "双色双页.tiff"
+    material.write_bytes(_two_frame_tiff_bytes())
+
+    # The reported case: bind only the second page, with no explicit end page.
+    result = _single_material_dossier(workdir, material, page_start=2)
+
+    assert result.total_body_pages == 1
+    assert result.warnings == []
+    entries = _zip_entries(result)
+
+    split_image = _render_pdf_page(_single_split_pdf(entries))
+    red, green, blue = _center_pixel(split_image)
+    assert blue > 150 and red < 100, (red, green, blue)
+
+    merged_image = _render_pdf_page(entries["00_证据合订卷宗.pdf"], index=-1)
+    red, green, blue = _center_pixel(merged_image)
+    assert blue > 150 and red < 100, (red, green, blue)
+
+    rows = list(csv.reader(io.StringIO(entries["01_证据目录.csv"].decode("utf-8-sig"))))
+    assert rows[1][5] == "第 1 页"
+    assert "第2页" in rows[1][7]
+
+
+def test_multiframe_tiff_page_range_boundaries_warn_and_clamp(workdir):
+    material = workdir / "双色双页.tiff"
+    material.write_bytes(_two_frame_tiff_bytes())
+
+    # Default range with no page fields still covers every frame.
+    whole = _single_material_dossier(workdir, material)
+    assert whole.total_body_pages == 2
+    assert whole.warnings == []
+
+    out_of_range = _single_material_dossier(workdir, material, page_start=3, page_end=3)
+    assert out_of_range.total_body_pages == 1
+    assert any(
+        "超出原件" in warning and "总页数（2页）" in warning
+        for warning in out_of_range.warnings
+    )
+    out_entries = _zip_entries(out_of_range)
+    assert not any(
+        name.startswith("02_分项证据材料/") and name.lower().endswith(".pdf")
+        for name in out_entries
+    )
+
+    clamped = _single_material_dossier(workdir, material, page_start=2, page_end=9)
+    assert clamped.total_body_pages == 1
+    assert any("自动截断为 2" in warning for warning in clamped.warnings)
+    clamped_image = _render_pdf_page(_single_split_pdf(_zip_entries(clamped)))
+    red, green, blue = _center_pixel(clamped_image)
+    assert blue > 150 and red < 100, (red, green, blue)
+
+
+def test_filled_pdf_form_renders_differently_from_blank_form(workdir):
+    filled = workdir / "填值表单.pdf"
+    blank = workdir / "空白表单.pdf"
+    filled.write_bytes(_form_pdf_bytes("FILLED-2026"))
+    blank.write_bytes(_form_pdf_bytes(""))
+
+    filled_entries = _zip_entries(_single_material_dossier(workdir, filled))
+    blank_entries = _zip_entries(_single_material_dossier(workdir, blank))
+
+    filled_split = _render_pdf_page(_single_split_pdf(filled_entries))
+    blank_split = _render_pdf_page(_single_split_pdf(blank_entries))
+    assert filled_split.size == blank_split.size
+    assert ImageChops.difference(filled_split, blank_split).getbbox() is not None, (
+        "填值表单与空白表单的分项输出渲染完全相同，表单值已丢失"
+    )
+
+    filled_merged = _render_pdf_page(filled_entries["00_证据合订卷宗.pdf"], index=-1)
+    blank_merged = _render_pdf_page(blank_entries["00_证据合订卷宗.pdf"], index=-1)
+    assert ImageChops.difference(filled_merged, blank_merged).getbbox() is not None, (
+        "填值表单与空白表单的合订输出渲染完全相同，表单值已丢失"
+    )
+
+
 def test_package_imports_no_database_or_http_stack():
     """独立包一旦拖进工作台依赖就失去"零数据库"意义，静态与运行期都查一遍。"""
     banned = ("sqlalchemy", "psycopg", "fastapi", "rapidocr", "alembic", "uvicorn")
@@ -654,3 +880,56 @@ def test_marketplace_indexes_the_dossier_plugin_after_plainfolio():
     resolved = (MARKETPLACE.parents[2] / entry["source"]["path"]).resolve()
     assert resolved == PLUGIN_ROOT.resolve()
     assert (resolved / "plugin.json").is_file()
+
+
+def test_pdf_font_candidates_prioritize_env_and_opensource(monkeypatch):
+    from plainfolio_dossier import builder
+
+    monkeypatch.setenv("PLAINFOLIO_PDF_FONT_REGULAR", "/custom/NotoSerifSC-Regular.ttf")
+    monkeypatch.setenv("PLAINFOLIO_PDF_FONT_BOLD", "/custom/NotoSerifSC-Bold.ttf")
+
+    regular = builder._font_candidates("regular")
+    bold = builder._font_candidates("bold")
+
+    assert regular[0] == "/custom/NotoSerifSC-Regular.ttf"
+    assert bold[0] == "/custom/NotoSerifSC-Bold.ttf"
+
+    noto_idx = next(i for i, p in enumerate(regular) if p.endswith("NotoSerifSC-Regular.ttf") and i > 0)
+    cjk_idx = next(i for i, p in enumerate(regular) if p.endswith("NotoSansCJK-Regular.ttc"))
+    sys_idx = next(i for i, p in enumerate(regular) if p.endswith("Songti.ttc"))
+    assert 0 < noto_idx < sys_idx
+    assert 0 < cjk_idx < sys_idx
+
+    assert not any(p.lower().endswith(("msyh.ttc", "msyhbd.ttc")) for p in regular + bold)
+
+
+def test_bundled_ofl_fonts_render_pdf_without_system_fonts(workdir, monkeypatch):
+    from plainfolio_dossier import builder
+
+    fonts_dir = PACKAGE_ROOT / "src" / "plainfolio_dossier" / "fonts"
+    assert (fonts_dir / "NotoSerifSC-Regular.ttf").is_file()
+    assert (fonts_dir / "NotoSerifSC-Bold.ttf").is_file()
+    ofl = fonts_dir / "OFL.txt"
+    assert ofl.is_file()
+    assert "SIL OPEN FONT LICENSE Version 1.1" in ofl.read_text(encoding="utf-8")
+
+    monkeypatch.delenv("PLAINFOLIO_PDF_FONT_REGULAR", raising=False)
+    monkeypatch.delenv("PLAINFOLIO_PDF_FONT_BOLD", raising=False)
+    monkeypatch.setattr(builder, "_REGULAR_FONT_CANDIDATES", ())
+    monkeypatch.setattr(builder, "_BOLD_FONT_CANDIDATES", ())
+    monkeypatch.setattr(builder, "_FONT_PAIR", None)
+
+    assert builder._font_candidates("regular")[0] == str(fonts_dir / "NotoSerifSC-Regular.ttf")
+    assert builder._font_candidates("bold")[0] == str(fonts_dir / "NotoSerifSC-Bold.ttf")
+    assert builder._ensure_fonts() == ("PfdCjkRegular", "PfdCjkBold")
+
+    sample = workdir / "合成材料.png"
+    sample.write_bytes(_png_bytes())
+    result = _single_material_dossier(workdir, sample)
+    entries = _zip_entries(result)
+    merged = PdfReader(io.BytesIO(entries["00_证据合订卷宗.pdf"]))
+    text = "\n".join((page.extract_text() or "") for page in merged.pages)
+    assert "合成缺陷回归案" in text
+    assert "合成证据" in text
+    assert "第 1 页" in text
+

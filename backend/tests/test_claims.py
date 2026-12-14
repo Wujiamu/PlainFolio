@@ -886,3 +886,266 @@ def test_claim_exposure_scenarios_multi_currency_archive_and_mcp_guard(client, d
     with pytest.raises(WorkbenchError) as exc:
         tools["get_claim_exposure"].fn(case_id=str(uuid.uuid4()))
     assert exc.value.code is ErrorCode.FORBIDDEN
+
+
+# --- 敞口情景创建/更新合同与并发覆盖（0.1.1 复审回归） ----------------------
+
+
+def _scenario_payload(case_id, **overrides):
+    payload = {
+        "case_id": case_id,
+        "scenario_kind": "baseline",
+        "currency": "CNY",
+        "recovery_rate_bps": 7000,
+        "litigation_cost_cents": 100_000,
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _find_scenario(exp, *, currency, kind):
+    return next(
+        scenario for scenario in exp["scenarios"]
+        if scenario["currency"] == currency and scenario["scenario_kind"] == kind
+    )
+
+
+def test_scenario_stale_write_from_two_snapshots_conflicts(client):
+    """REST：两个读取快照先后更新，陈旧快照必须 409，不得静默覆盖新值。"""
+    from .test_api import new_case
+
+    case_id = new_case(client, "TEST-ONLY 敞口陈旧写")
+    path = f"/api/v1/cases/{case_id}/claims/scenarios"
+
+    created = client.post(path, json=_scenario_payload(case_id))
+    assert created.status_code == 200, created.text
+    scenario = _find_scenario(created.json(), currency="CNY", kind="baseline")
+    scenario_id = scenario["id"]
+    assert scenario["revision"] == 0
+
+    # 两个页面各自读取到同一个 revision=0 的快照。
+    snap_a = client.get(f"/api/v1/cases/{case_id}/claims/exposure").json()
+    snap_b = client.get(f"/api/v1/cases/{case_id}/claims/exposure").json()
+    rev_a = _find_scenario(snap_a, currency="CNY", kind="baseline")["revision"]
+    rev_b = _find_scenario(snap_b, currency="CNY", kind="baseline")["revision"]
+    assert rev_a == rev_b == 0
+
+    # 页面 B 先按快照提交成功（0 → 1）。
+    updated = client.post(path, json=_scenario_payload(
+        case_id, scenario_id=scenario_id, expected_revision=rev_b,
+        recovery_rate_bps=9000, litigation_cost_cents=200_000))
+    assert updated.status_code == 200, updated.text
+    assert _find_scenario(updated.json(), currency="CNY", kind="baseline")["revision"] == 1
+
+    # 页面 A 用旧 revision 提交 → 409，且不覆盖 B 的值。
+    stale = client.post(path, json=_scenario_payload(
+        case_id, scenario_id=scenario_id, expected_revision=rev_a,
+        recovery_rate_bps=1000, litigation_cost_cents=999_999))
+    assert stale.status_code == 409, stale.text
+
+    current = _find_scenario(
+        client.get(f"/api/v1/cases/{case_id}/claims/exposure").json(),
+        currency="CNY", kind="baseline")
+    assert current["recovery_rate_bps"] == 9000
+    assert current["litigation_cost_cents"] == 200_000
+    assert current["revision"] == 1
+
+
+def test_scenario_first_create_conflicts_and_keeps_existing(client):
+    """REST：两个都省略＝首建；同案同币种同档位已存在必须 409，不覆盖。"""
+    from .test_api import new_case
+
+    case_id = new_case(client, "TEST-ONLY 敞口首建冲突")
+    path = f"/api/v1/cases/{case_id}/claims/scenarios"
+
+    first = client.post(path, json=_scenario_payload(case_id, recovery_rate_bps=6000))
+    assert first.status_code == 200, first.text
+
+    duplicate = client.post(path, json=_scenario_payload(case_id, recovery_rate_bps=1000))
+    assert duplicate.status_code == 409, duplicate.text
+
+    exp = client.get(f"/api/v1/cases/{case_id}/claims/exposure").json()
+    matching = [scenario for scenario in exp["scenarios"]
+                if scenario["currency"] == "CNY" and scenario["scenario_kind"] == "baseline"]
+    assert len(matching) == 1
+    assert matching[0]["recovery_rate_bps"] == 6000
+
+
+def test_scenario_remove_then_recreate_rejects_stale_cross_object(client):
+    """REST：删除后重建是新对象；指向旧 id 的陈旧更新必须 409，不能覆盖新对象。"""
+    from .test_api import new_case
+
+    case_id = new_case(client, "TEST-ONLY 敞口删除重建")
+    path = f"/api/v1/cases/{case_id}/claims/scenarios"
+
+    created = client.post(path, json=_scenario_payload(case_id))
+    old = _find_scenario(created.json(), currency="CNY", kind="baseline")
+    removed = client.post(
+        f"{path}/{old['id']}/remove",
+        json={"case_id": case_id, "scenario_id": old["id"],
+              "expected_revision": old["revision"]})
+    assert removed.status_code == 200, removed.text
+
+    recreated = client.post(path, json=_scenario_payload(case_id, recovery_rate_bps=8000))
+    assert recreated.status_code == 200, recreated.text
+    new = _find_scenario(recreated.json(), currency="CNY", kind="baseline")
+    assert new["id"] != old["id"]
+    assert new["revision"] == 0
+
+    # 陈旧页面仍拿着旧 id + 旧 revision 提交更新 → 409，新对象保持原值。
+    stale = client.post(path, json=_scenario_payload(
+        case_id, scenario_id=old["id"], expected_revision=old["revision"],
+        recovery_rate_bps=1000, litigation_cost_cents=777_777))
+    assert stale.status_code == 409, stale.text
+
+    current = _find_scenario(
+        client.get(f"/api/v1/cases/{case_id}/claims/exposure").json(),
+        currency="CNY", kind="baseline")
+    assert current["id"] == new["id"]
+    assert current["recovery_rate_bps"] == 8000
+
+
+def test_scenario_update_cannot_move_currency_or_tier(client):
+    """REST：更新必须匹配 id/case/币种/档位；用 id 改币种或档位一律 409。"""
+    from .test_api import new_case
+
+    case_a = new_case(client, "TEST-ONLY 敞口对象 A")
+    case_b = new_case(client, "TEST-ONLY 敞口对象 B")
+    path_a = f"/api/v1/cases/{case_a}/claims/scenarios"
+
+    created = client.post(path_a, json=_scenario_payload(case_a))
+    row = _find_scenario(created.json(), currency="CNY", kind="baseline")
+    rev = row["revision"]
+
+    moved_currency = client.post(path_a, json=_scenario_payload(
+        case_a, scenario_id=row["id"], expected_revision=rev,
+        currency="USD", recovery_rate_bps=5000))
+    assert moved_currency.status_code == 409, moved_currency.text
+
+    moved_tier = client.post(path_a, json=_scenario_payload(
+        case_a, scenario_id=row["id"], expected_revision=rev,
+        scenario_kind="optimistic", recovery_rate_bps=5000))
+    assert moved_tier.status_code == 409, moved_tier.text
+
+    # 跨案：在 B 案路径下用 A 案情景 id 更新 → 404 case_mismatch。
+    cross_case = client.post(
+        f"/api/v1/cases/{case_b}/claims/scenarios",
+        json=_scenario_payload(case_b, scenario_id=row["id"], expected_revision=rev))
+    assert cross_case.status_code == 404, cross_case.text
+
+    # 失败后对象未被移动。
+    current = _find_scenario(
+        client.get(f"/api/v1/cases/{case_a}/claims/exposure").json(),
+        currency="CNY", kind="baseline")
+    assert current["id"] == row["id"]
+    assert current["revision"] == rev
+
+
+def test_scenario_rejects_bool_float_and_non_code_currency(client):
+    """REST：整数基点/成本拒绝 true 与浮点；非三位字母币种 422；小写 USD 归一化。"""
+    from .test_api import new_case
+
+    case_id = new_case(client, "TEST-ONLY 敞口非法金额")
+    path = f"/api/v1/cases/{case_id}/claims/scenarios"
+
+    for field, value in [
+        ("recovery_rate_bps", True),
+        ("recovery_rate_bps", 7000.5),
+        ("litigation_cost_cents", True),
+        ("litigation_cost_cents", 100.5),
+    ]:
+        response = client.post(path, json=_scenario_payload(case_id, **{field: value}))
+        assert response.status_code == 422, (field, value, response.text)
+
+    # 创建/更新标识必须成对出现。
+    assert client.post(path, json=_scenario_payload(
+        case_id, scenario_id=str(uuid.uuid4()))).status_code == 422
+    assert client.post(path, json=_scenario_payload(
+        case_id, expected_revision=0)).status_code == 422
+
+    for currency in ("人民币", "US", "C1N"):
+        response = client.post(path, json=_scenario_payload(case_id, currency=currency))
+        assert response.status_code == 422, (currency, response.text)
+
+    # 有效小写币种归一化为三位大写代码，且只有这一条。
+    ok = client.post(path, json=_scenario_payload(case_id, currency="usd"))
+    assert ok.status_code == 200, ok.text
+    scenario = _find_scenario(ok.json(), currency="USD", kind="baseline")
+    assert scenario["currency"] == "USD"
+
+
+def test_scenario_update_keeps_note_when_omitted_and_clears_when_explicit(client):
+    """REST：更新省略 note 保留原备注；显式 null 才清空，不静默丢备注。"""
+    from .test_api import new_case
+
+    case_id = new_case(client, "TEST-ONLY 敞口备注")
+    path = f"/api/v1/cases/{case_id}/claims/scenarios"
+
+    created = client.post(path, json=_scenario_payload(case_id, note="保守估计"))
+    assert created.status_code == 200, created.text
+    row = _find_scenario(created.json(), currency="CNY", kind="baseline")
+    assert row["note"] == "保守估计"
+
+    # 省略 note 的更新：备注保留。
+    omitted = _scenario_payload(case_id, scenario_id=row["id"], expected_revision=row["revision"],
+                                recovery_rate_bps=8000)
+    omitted.pop("note", None)
+    kept = client.post(path, json=omitted)
+    assert kept.status_code == 200, kept.text
+    row = _find_scenario(kept.json(), currency="CNY", kind="baseline")
+    assert row["note"] == "保守估计"
+    assert row["recovery_rate_bps"] == 8000
+
+    # 显式 null：清空备注。
+    cleared = client.post(path, json=_scenario_payload(
+        case_id, scenario_id=row["id"], expected_revision=row["revision"], note=None))
+    assert cleared.status_code == 200, cleared.text
+    row = _find_scenario(cleared.json(), currency="CNY", kind="baseline")
+    assert row["note"] is None
+
+
+def test_scenario_mcp_create_update_and_conflict(db, agent_access_open):
+    """MCP save_claim_scenario 接入同一严格 schema：首建、更新、陈旧冲突均生效。"""
+    from legal_workbench import mcp_server
+
+    case_id = create_case(db)
+    db.commit()
+    tools = {t.name: t for t in mcp_server.server._tool_manager.list_tools()}
+    tool = tools["save_claim_scenario"].fn
+
+    # 首建。
+    first = tool(case_id=str(case_id), scenario_kind="baseline", recovery_rate_bps=6000,
+                 currency="CNY", litigation_cost_cents=100_000)
+    created = _find_scenario(first, currency="CNY", kind="baseline")
+    assert created["recovery_rate_bps"] == 6000
+    assert created["revision"] == 0
+
+    # 无 id 再建：冲突（与 HTTP 首建合同一致）。
+    assert _codes(lambda: tool(case_id=str(case_id), scenario_kind="baseline",
+                               recovery_rate_bps=1000, currency="CNY")) == ErrorCode.CONFLICT
+
+    # 带 id + revision 更新成功。
+    updated = tool(case_id=str(case_id), scenario_kind="baseline", recovery_rate_bps=9000,
+                   currency="CNY", litigation_cost_cents=200_000,
+                   scenario_id=created["id"], expected_revision=created["revision"])
+    current = _find_scenario(updated, currency="CNY", kind="baseline")
+    assert current["recovery_rate_bps"] == 9000
+    assert current["revision"] == 1
+
+    # 陈旧 revision：冲突。
+    assert _codes(lambda: tool(case_id=str(case_id), scenario_kind="baseline",
+                               recovery_rate_bps=1000, currency="CNY",
+                               scenario_id=created["id"],
+                               expected_revision=0)) == ErrorCode.CONFLICT
+
+    # 严格整数：JSON 布尔与浮点在 MCP 工具自身即被拒绝。
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        tool(case_id=str(case_id), scenario_kind="baseline", recovery_rate_bps=True,
+             currency="CNY")
+    with pytest.raises(ValidationError):
+        tool(case_id=str(case_id), scenario_kind="baseline", recovery_rate_bps=7000.5,
+             currency="CNY")
+    with pytest.raises(ValidationError):
+        tool(case_id=str(case_id), scenario_kind="baseline", recovery_rate_bps=5000,
+             currency="CNY", litigation_cost_cents=True)

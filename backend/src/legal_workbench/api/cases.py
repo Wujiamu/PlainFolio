@@ -19,9 +19,14 @@ from ..schemas import (ArchiveCaseInput, CaseAlertsOutput, CaseChecklistsOutput,
                        WorkloadProjectionOutput)
 from ..errors import ErrorCode, WorkbenchError
 from .ids import uuid_of
-from .deps import Guarded, get_db
+from .deps import Guarded, get_db, require_module
 
 router = APIRouter(prefix="/api/v1", tags=["cases"], dependencies=[Guarded])
+
+# 阶段核查清单与其告警属于 progress 功能面：模块关闭时整组 404，而不是返回
+# 一份前端无法维护的清单。``/dashboard/deadlines`` 是独立的案件期限看板，
+# 保持核心可用。
+_checklists_gate = [Depends(require_module("progress"))]
 
 
 @router.post("/cases", response_model=CreateCaseOutput)
@@ -144,17 +149,20 @@ def dashboard_alerts(session: Session = Depends(get_db)) -> CaseAlertsOutput:
     return checklists.list_deadline_alerts(session)
 
 
-@router.get("/cases/{case_id}/alerts", response_model=CaseAlertsOutput)
+@router.get("/cases/{case_id}/alerts", response_model=CaseAlertsOutput,
+            dependencies=_checklists_gate)
 def case_alerts(case_id: str, session: Session = Depends(get_db)) -> CaseAlertsOutput:
     return checklists.list_deadline_alerts(session, case_id=uuid_of(case_id, "case_id"))
 
 
-@router.get("/cases/{case_id}/checklists", response_model=CaseChecklistsOutput)
+@router.get("/cases/{case_id}/checklists", response_model=CaseChecklistsOutput,
+            dependencies=_checklists_gate)
 def list_checklists(case_id: str, session: Session = Depends(get_db)) -> CaseChecklistsOutput:
     return checklists.list_case_checklists(session, uuid_of(case_id, "case_id"))
 
 
-@router.post("/cases/{case_id}/checklists/init", response_model=StageChecklistOut)
+@router.post("/cases/{case_id}/checklists/init", response_model=StageChecklistOut,
+             dependencies=_checklists_gate)
 def init_checklist(
     case_id: str,
     payload: InitChecklistInput,
@@ -168,6 +176,7 @@ def init_checklist(
 @router.patch(
     "/cases/{case_id}/checklists/{checklist_id}/items/{item_id}",
     response_model=StageChecklistOut,
+    dependencies=_checklists_gate,
 )
 def update_checklist_item(
     case_id: str,
@@ -188,6 +197,7 @@ def update_checklist_item(
 @router.post(
     "/cases/{case_id}/checklists/{checklist_id}/items/{item_id}/remove",
     response_model=StageChecklistOut,
+    dependencies=_checklists_gate,
 )
 def remove_checklist_item(
     case_id: str,

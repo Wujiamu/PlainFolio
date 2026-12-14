@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from docx import Document
+from docx.oxml import OxmlElement
 from docx.shared import Inches
 from openpyxl import Workbook
 from openpyxl.chart import BarChart, Reference
@@ -93,12 +94,38 @@ def test_docx_document_order_tables_and_warnings(tmp_path):
     assert "行2列1" in texts and "行2列2" in texts
     assert "嵌套表格内容" in texts
     assert texts[-1] == "表格之后"
-    assert result.units[0].locator == {"type": "docx", "paragraph": 0}
-    assert result.units[1].locator == {"type": "docx", "paragraph": 2}
+    assert result.units[0].locator == {"type": "docx", "paragraph": 0, "document_order": 0}
+    assert result.units[1].locator == {"type": "docx", "paragraph": 2, "document_order": 1}
     assert any("页眉/页脚" in warning for warning in result.warnings)
     assert any("嵌入图片" in warning for warning in result.warnings)
     assert result.status == "partial"
     assert _hash(path) == before
+
+
+def test_docx_extracts_block_and_inline_content_controls_in_order(tmp_path):
+    document = Document()
+    head = document.add_paragraph("TEST-ONLY 上文")
+    contained = document.add_paragraph("待提取的保证范围")
+    table = document.add_table(rows=1, cols=1)
+    table.cell(0, 0).text = "表格内容"
+    bottom = document.add_paragraph("下文")
+    text = bottom.add_run("及行内控件")
+    for parent, child, adjacent in ((head._p, contained._p, True), (bottom._p, text._r, False)):
+        control = OxmlElement("w:sdt")
+        content = OxmlElement("w:sdtContent")
+        control.append(content)
+        content.append(child)
+        if adjacent:
+            parent.addnext(control)
+        else:
+            parent.append(control)
+    file = tmp_path / "TEST-ONLY.docx"
+    document.save(file)
+    result = parse_docx(file)
+    assert [unit.text for unit in result.units] == [
+        "TEST-ONLY 上文", "待提取的保证范围", "表格内容", "下文及行内控件",
+    ]
+    assert [unit.locator["document_order"] for unit in result.units] == list(range(4))
 
 
 def test_docx_broken_zip_rejected(tmp_path):

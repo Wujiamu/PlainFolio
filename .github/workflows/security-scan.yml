@@ -1,0 +1,43 @@
+name: Security Scan
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 2 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  frontend-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm --prefix frontend audit --omit=dev
+
+  python-cve-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Export locked third-party dependencies and run pip-audit
+        run: |
+          uv export --project backend --frozen --no-hashes --no-emit-workspace --no-emit-local -o /tmp/lwb-reqs.txt
+          uvx --python 3.13 pip-audit -r /tmp/lwb-reqs.txt --no-deps --disable-pip
+
+  python-bandit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Run Bandit SAST (high severity)
+        run: |
+          uvx bandit -r backend/src/legal_workbench packages/plainfolio-parse/src packages/plainfolio-dossier/src -lll -ii

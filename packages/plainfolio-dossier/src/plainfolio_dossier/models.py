@@ -57,6 +57,28 @@ class DossierSpec(BaseModel):
     groups: list[GroupSpec] = Field(default_factory=list)
 
 
+def page_binding_problem(
+    page_start: int | None, page_end: int | None, *, label: str,
+) -> tuple[str, str] | None:
+    """Return ``(code, message)`` for an explicitly illegal page range.
+
+    This is the single rule shared by ``validate_manifest`` and ``build_dossier``
+    so a manifest that fails pre-flight can never slip through装卷: page numbers
+    below 1, an inverted range, or an end page without a start are all rejected
+    before any output is assembled.  ``None`` means the range is acceptable —
+    including "no range at all" (whole material) and "start only" (that page).
+    """
+    if page_start is not None and page_start < 1:
+        return "page_invalid", f"{label} 的起始页必须 ≥ 1（当前 {page_start}）"
+    if page_end is not None and page_end < 1:
+        return "page_invalid", f"{label} 的结束页必须 ≥ 1（当前 {page_end}）"
+    if page_end is not None and page_start is None:
+        return "page_range_incomplete", f"{label} 只填了结束页 {page_end}，缺起始页"
+    if page_start is not None and page_end is not None and page_end < page_start:
+        return "page_range_inverted", f"{label} 的页码范围倒挂：第 {page_start} 页 > 第 {page_end} 页"
+    return None
+
+
 @dataclass(frozen=True)
 class DossierResult:
     """装卷产物：ZIP 字节 + 文件名 + 用户可核对的页数与提示。

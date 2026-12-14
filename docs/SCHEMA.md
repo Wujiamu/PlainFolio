@@ -1,6 +1,6 @@
 # 数据模型
 
-源码最新基线为 `0012_bbox_review_workbench`（由 `0009_case_metadata` 经 `0010`→`0011`→`0012` 线性迁移到达；本机正式运行库仍为 `0009_case_metadata`，待备份后升级）。表结构由 `backend/migrations/versions/` 定义，接口协议见 `backend/src/legal_workbench/schemas.py`。早期业务规则见 `V0.1_实施任务包.md` 第 2.3、2.4、2.6 节。进度模型的设计依据见 [进度通用节点模型](decisions/20261116-进度通用节点模型.md)、[界面与 Agent 共用业务命令](decisions/20261116-界面与Agent共用业务命令.md) 与 [Agent 阅卷核对与覆盖度留痕原则](decisions/20261130-Agent阅卷核对与覆盖度留痕原则.md)。
+适用基线为 `0015_annotation_frame`，本机正式库已于 2026-12-05 从 `0012_bbox_review_workbench` 升级。表结构由 `backend/migrations/versions/` 定义，接口协议见 `backend/src/legal_workbench/schemas.py`。早期业务规则见 `V0.1_实施任务包.md` 第 2.3、2.4、2.6 节。进度模型的设计依据见 [进度通用节点模型](decisions/20261116-进度通用节点模型.md)、[界面与 Agent 共用业务命令](decisions/20261116-界面与Agent共用业务命令.md) 与 [Agent 阅卷核对与覆盖度留痕原则](decisions/20261130-Agent阅卷核对与覆盖度留痕原则.md)。
 
 ## 表
 
@@ -20,7 +20,7 @@
 | `jobs` | 任务队列 | 是 | `status`、`attempt`、`total_units`/`completed_units` |
 | `analyses` | 分析成果（标题、当前版本） | 是 | `revision` |
 | `analysis_versions` | 不可变分析正文 | 否 | `(analysis_id, sequence)` 唯一；`review_status` 可改，正文不可改 |
-| `annotations` | 文件标注及人工复核 | 仅一次人工复核 | 同案文件版本组合外键，PDF 页码从 1 起，Agent 原文保留，确认文字与 revision=1 同时写入；`0012` 新增可空归一化 `bbox` JSONB（`x,y,w,h`，SQL `NULL` 绑定 + `ck_annotations_bbox`） |
+| `annotations` | 文件标注及人工复核 | 仅一次人工复核 | 同案文件版本组合外键，PDF 页码从 1 起，Agent 原文保留，确认文字与 revision=1 同时写入；`0012` 新增可空归一化 `bbox` JSONB（`x,y,w,h`，SQL `NULL` 绑定 + `ck_annotations_bbox`）。自 `0015` 可保存从 0 起的图片帧号，帧与 PDF 页码互斥。旧图片框选按首帧回看 |
 | `audit_events` | 操作留痕 | 否 | `operation` 由迁移维护闭集，当前范围见下方审计留痕 |
 | `time_entries` | 工时记录（计时/补录） | 是（软删除） | `(case_id,id)` 唯一；`(case_id,node_id)` 组合外键到进度节点；`hours` 0–24 且按 0.25 步进（服务层校验）；`source` timer/manual，timer 必须有 `started_at`；同案最多一个未停止计时（服务层） |
 | `maintenance_state` | 单行维护标志 | 是 | `id=1` 唯一；备份期间 `active=true` 阻断业务写入 |
@@ -51,10 +51,11 @@
 | `rate_categories` | 工时费率类别与默认项（`0010`，`time_entries` 新增 `rate_category`） | 是 | `code` 唯一、`hourly_rate_cents >= 0`；默认切换由 `time_entries.save_rate_category` 加事务排他锁 `pg_advisory_xact_lock(9021001)` 串行化 |
 | `case_fact_events` | 多轨案件事实时间线事件（`0011`） | 是（软删除） | `track` 限 `contract`/`fund`/`communication`/`procedure`；同案材料外键；`review_state` 与 revision CAS |
 | `fact_matrix_propositions` / `fact_matrix_cells` | 证据—待证事实二维覆盖矩阵列与关联格（`0011`） | 是（软删除） | `strength` 限 `direct`/`indirect`/`isolated`/`rebutted`；关联证据条目或材料恰选一且同案；revision CAS |
+| `fact_matrix_proposals` | Agent 矩阵改动提案（`0014`） | 人工接受或驳回 | 同案关联目标并保留目标快照。接受时校验已有格的 ID 与 revision，在同一事务写入审核结果和正式矩阵 |
 | `dispute_nodes` | 争点—要件攻防树（`0011`） | 是（软删除） | 自引用 `(case_id, parent_id)` 与可选 `(case_id, claim_item_id)`；`kind`/`side`/`strength` 闭集 CHECK；revision CAS |
 | `claim_scenarios` | 多情景风险敞口参数（`0011`） | 是（软删除） | `(case_id, scenario_kind, currency)` 活跃唯一索引（`conservative`/`baseline`/`optimistic`）；`recovery_rate_bps` 0–10000、`litigation_cost_cents >= 0` |
 | `analysis_coverage_ledgers` / `analysis_coverage_items` | 单向隔离阅卷覆盖度底稿（`0012`） | 否（只增不改） | 只绑定 `analysis_version_id` 与 `(case_id, material_id)` / `(case_id, file_version_id)`；`read_scope` 限 `full`/`partial`/`unread`/`parse_error`；**绝不修改 `materials`/`file_versions`**，MCP 零暴露 |
-| `doc_review_links` | 左右分屏文件核对工作台锚点链接（`0012`） | 是（软删除） | 绑定同案 `analysis_id` 与可选 `target_material_id`；`anchor_kind`（`number`/`date`/`entity`/`identifier`/`legal_relation`）、`origin`（`program`/`agent`/`human`）、可选 `bbox`、revision CAS |
+| `doc_review_links` | 左右分屏文件核对工作台锚点链接（`0012`） | 是（软删除） | 绑定同案 `analysis_id` 与可选 `target_material_id`；`anchor_kind`（`number`/`date`/`entity`/`identifier`/`legal_relation`）、`origin`（`program`/`agent`/`human`）、可选 `bbox`、revision CAS。`0013` 增加不可变分析版本及粘贴正文摘要两种归属，原有无版本记录保留在案件历史查询 |
 
 ## 案件隔离
 
@@ -73,7 +74,7 @@
 ## 状态机
 
 - 导入项：`pending → copying → published → ready`，异常终止为 `failed`，系统垃圾/链接为 `skipped`。每阶段独立提交。
-- 任务：`queued → running → succeeded | partial | failed`。重试复用同一 `job_id`。
+- 任务状态为 `queued → running → succeeded | partial | failed`。导入重试复用 `job_id`。终态解析重试返回继任任务的 ID，原解析及历史引用保留。跨解析规则升级恢复未完成的任务时，任务 ID 保留，旧断点留在原解析版本。已有较新请求时，原任务会明确显示被取代。
 - 解析单元：`pending → extracted | ocr_done | no_text_detected | failed | unsupported`。
 - 解析版本：`queued → running → complete | partial | failed | unsupported`。
 - 分析审核：`pending | approved | rejected`。审核状态不证明观点真实性。
@@ -106,6 +107,7 @@
 | `evidence.` | `add_group`、`update_group`、`reorder_groups`、`remove_group`、`add_item`、`update_item`、`move_item`、`remove_item`、`add_binding`、`remove_binding`、`confirm_item`、`reject_item`、`confirm_binding`、`reject_binding`、`import_catalog`、`accept_change`、`accept_all`、`revert_change` |
 | `claims.` | `add_group`、`update_group`、`reorder_groups`、`remove_group`、`add_item`、`update_item`、`reorder_items`、`remove_item`、`restore_item`、`accept_change`、`accept_all`、`revert_change` |
 | `0010`–`0012` 扩展操作 | `case.schedule`、`checklist.init`、`checklist.update_item`、`checklist.remove_item`、`time.rate_save`、`facts.create_event`、`facts.update_event`、`facts.remove_event`、`fact_matrix.add_proposition`、`fact_matrix.upsert_cell`、`fact_matrix.remove_cell`、`dispute.add_node`、`dispute.update_node`、`dispute.remove_node`、`dispute.review_node`、`claims.save_scenario`、`claims.remove_scenario`、`coverage_ledger.record`、`review_link.create`、`review_link.update`、`review_link.remove`、`review_link.scan` |
+| `0014` 矩阵提案 | `fact_matrix.propose_proposition`、`fact_matrix.propose_cell`、`fact_matrix.accept_proposal`、`fact_matrix.reject_proposal` |
 
 字段只有 `case_id`、`actor`、`operation`、`target_type`、`target_id`、`request_id`、`created_at`。**不记录**材料正文、提取文本、访问密钥、数据库连接串。`actor` 取值：`local-session`（网页）、`cli`、`mcp`。
 

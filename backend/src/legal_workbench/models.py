@@ -416,6 +416,9 @@ class Annotation(Base):
         enum_check("author", ("agent", "human"), "ck_annotations_author"),
         enum_check("kind", ("transcription", "interpretation"), "ck_annotations_kind"),
         CheckConstraint("page IS NULL OR page >= 1", name="ck_annotations_page"),
+        CheckConstraint("frame IS NULL OR frame >= 0", name="ck_annotations_frame"),
+        # 页与帧互斥：同一标注只能指向 PDF 页或多帧图片的一帧。
+        CheckConstraint("page IS NULL OR frame IS NULL", name="ck_annotations_page_frame"),
         CheckConstraint(
             "(revision = 0 AND reviewed_text IS NULL) OR "
             "(author = 'agent' AND revision = 1 AND reviewed_text IS NOT NULL)",
@@ -429,6 +432,7 @@ class Annotation(Base):
     case_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("cases.id"), index=True)
     file_version_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True))
     page: Mapped[int | None] = mapped_column(Integer)
+    frame: Mapped[int | None] = mapped_column(Integer)
     author: Mapped[str] = mapped_column(Text)
     kind: Mapped[str] = mapped_column(Text)
     body: Mapped[str] = mapped_column(Text)
@@ -491,6 +495,8 @@ class AuditEvent(Base):
             "'claims.accept_change', 'claims.accept_all', 'claims.revert_change', "
             "'fact_event.create', 'fact_event.update', 'fact_event.remove', "
             "'fact_matrix.add_proposition', 'fact_matrix.upsert_cell', 'fact_matrix.remove_cell', "
+            "'fact_matrix.propose_proposition', 'fact_matrix.propose_cell', "
+            "'fact_matrix.accept_proposal', 'fact_matrix.reject_proposal', "
             "'dispute.add_node', 'dispute.update_node', 'dispute.remove_node', 'dispute.review_node', "
             "'claim_scenario.save', 'claim_scenario.remove', "
             "'coverage_ledger.record', 'review_link.create', 'review_link.update', "
@@ -1548,6 +1554,63 @@ class FactMatrixCell(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
+FACT_MATRIX_PROPOSAL_KINDS = ("proposition", "cell")
+FACT_MATRIX_PROPOSAL_STATUSES = ("pending", "accepted", "rejected")
+
+
+class FactMatrixProposal(Base):
+    """Agent 矩阵写入的待确认提案（0014）。
+
+    正式矩阵表（``fact_matrix_propositions`` / ``fact_matrix_cells``）只由人工
+    写入；Agent 的 add/upsert 先落在本表，承办人在网页接受后才写正式表。
+    ``payload`` 存已校验的输入，``target_snapshot`` 存提案时目标格的
+    ``revision``/字段值，接受时据此判断是否已被人工改动（过期即拒绝）。
+    """
+
+    __tablename__ = "fact_matrix_proposals"
+    __table_args__ = (
+        ForeignKeyConstraint(["case_id"], ["cases.id"], name="fk_fact_matrix_proposals_case"),
+        ForeignKeyConstraint(
+            ["case_id", "target_proposition_id"],
+            ["fact_matrix_propositions.case_id", "fact_matrix_propositions.id"],
+            name="fk_fact_matrix_proposals_prop",
+        ),
+        ForeignKeyConstraint(
+            ["case_id", "target_cell_id"],
+            ["fact_matrix_cells.case_id", "fact_matrix_cells.id"],
+            name="fk_fact_matrix_proposals_cell",
+        ),
+        UniqueConstraint("case_id", "id", name="uq_fact_matrix_proposals_case_id"),
+        enum_check("kind", FACT_MATRIX_PROPOSAL_KINDS, "ck_fact_matrix_proposals_kind"),
+        enum_check("status", FACT_MATRIX_PROPOSAL_STATUSES, "ck_fact_matrix_proposals_status"),
+        enum_check("actor", FACT_EVENT_ACTORS, "ck_fact_matrix_proposals_actor"),
+        CheckConstraint(
+            "(kind = 'proposition' AND target_proposition_id IS NULL) "
+            "OR (kind = 'cell' AND target_proposition_id IS NOT NULL)",
+            name="ck_fact_matrix_proposals_target",
+        ),
+        CheckConstraint("expected_revision IS NULL OR expected_revision >= 0",
+                        name="ck_fact_matrix_proposals_expected"),
+        Index("ix_fact_matrix_proposals_case_status", "case_id", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    case_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(Text, nullable=False, server_default=sa_text("'pending'"))
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    target_proposition_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True))
+    target_cell_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True))
+    expected_revision: Mapped[int | None] = mapped_column(Integer)
+    target_snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    actor: Mapped[str] = mapped_column(Text, nullable=False, server_default=sa_text("'agent'"))
+    entry: Mapped[str] = mapped_column(Text, nullable=False, server_default=sa_text("'mcp'"))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reviewed_by: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
 class DisputeNode(Base):
     __tablename__ = "dispute_nodes"
     __table_args__ = (
@@ -1715,6 +1778,12 @@ class DocReviewLink(Base):
             ["materials.case_id", "materials.id"],
             name="fk_doc_review_links_material",
         ),
+        # 锚点归属的不可变分析版本；与 case_id 组合外键保证同案同文书
+        ForeignKeyConstraint(
+            ["case_id", "analysis_version_id"],
+            ["analysis_versions.case_id", "analysis_versions.id"],
+            name="fk_doc_review_links_version",
+        ),
         UniqueConstraint("case_id", "id", name="uq_doc_review_links_case_id"),
         CheckConstraint("char_length(anchor_text) BETWEEN 1 AND 500", name="ck_doc_review_links_text"),
         enum_check("anchor_kind", REVIEW_ANCHOR_KINDS, "ck_doc_review_links_kind"),
@@ -1725,15 +1794,29 @@ class DocReviewLink(Base):
             "bbox IS NULL OR (jsonb_typeof(bbox) = 'object' AND bbox ?& array['x','y','w','h'])",
             name="ck_doc_review_links_bbox",
         ),
+        # 仅存正文明文摘要，绝不保存正文副本
+        CheckConstraint(
+            "document_sha256 IS NULL OR document_sha256 ~ '^[0-9a-f]{64}$'",
+            name="ck_doc_review_links_digest",
+        ),
+        # 一个锚点要么绑定分析版本，要么按粘贴正文摘要隔离，绝不两者兼有
+        CheckConstraint(
+            "analysis_version_id IS NULL OR document_sha256 IS NULL",
+            name="ck_doc_review_links_scope",
+        ),
         enum_check("origin", REVIEW_LINK_ORIGINS, "ck_doc_review_links_origin"),
         enum_check("status", EVIDENCE_REVIEW_STATES, "ck_doc_review_links_status"),
         CheckConstraint("revision >= 0", name="ck_doc_review_links_revision"),
         Index("ix_doc_review_links_case_analysis", "case_id", "analysis_id"),
+        Index("ix_doc_review_links_case_version", "case_id", "analysis_version_id"),
+        Index("ix_doc_review_links_case_digest", "case_id", "document_sha256"),
     )
 
     id: Mapped[uuid.UUID] = uuid_pk()
     case_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
     analysis_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True))
+    analysis_version_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True))
+    document_sha256: Mapped[str | None] = mapped_column(Text)
     anchor_text: Mapped[str] = mapped_column(Text, nullable=False)
     anchor_kind: Mapped[str] = mapped_column(Text, nullable=False)
     char_start: Mapped[int] = mapped_column(Integer, nullable=False)

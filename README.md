@@ -25,7 +25,7 @@
 
 - **首次打开看到系统警告是正常的**：安装包尚未做 Apple 公证与微软代码签名，因此会弹出上面那类提示；请先对照发布页里的 `SHA256SUMS.txt` 核对文件指纹，确认无误再安装。
 - **示例案卷也在同一个发布页**：`PlainFolio-Sample-Case-0.1.0.zip`（10 份虚构材料，含采购合同、扫描保证函、多页对账单、现场照片与民事起诉状，无任何真实案件信息）。装好后先拿它跑一遍「导入 → 检索 → 整理关系与目录 → 一键装卷」，确认顺手再放真实案卷。
-- **源码演进说明（`v0.1.1`）**：当前 Git 源码主干已合入 **`v0.1.1`（数据库迁移至 `0012_bbox_review_workbench`）**，新增统一 Agent 待复核收件箱、多版本文书红绿 Diff、阶段到期前 7/3/0 天核查清单、分币种费率类别、四轨事实时间线、证据—事实二维覆盖矩阵、争点—要件攻防树、多情景净敞口区间、原件红框区域标注、单向隔离阅卷覆盖度底稿与左右分屏文件核对工作台（见 [变更记录](CHANGELOG.md)）。若由 `v0.1.0` 旧库升级，请先 `scripts/lwb backup` 再 `scripts/lwb migrate`。
+- **源码演进说明（`v0.1.1`）**：当前源码为 **`v0.1.1`（数据库迁移至 `0015_annotation_frame`）**，新增统一 Agent 待复核收件箱、多版本文书红绿 Diff、阶段到期前 7/3/0 天核查清单、分币种费率类别、四轨事实时间线、证据—事实二维覆盖矩阵、争点—要件攻防树、多情景净敞口区间、原件红框区域标注、单向隔离阅卷覆盖度底稿与左右分屏文件核对工作台。本机正式应用日期与验证结果见 [变更记录](CHANGELOG.md)。若由 `v0.1.0` 旧库升级，请先按 [备份与恢复指引](docs/BACKUP_RESTORE.md) 在 `backend` 目录执行 `.venv/bin/python -m legal_workbench.cli backup --destination <空备份目录>`，再用 `.venv/bin/python -m legal_workbench.cli verify-backup --destination <同一目录>` 校验，回到项目根目录执行 `scripts/lwb migrate`。
 - **案卷数据存在哪里**：macOS `~/Library/Application Support/PlainFolio`，Windows `%LOCALAPPDATA%\PlainFolio`；卸载程序不会删除案件数据，但仍建议养成定期本地备份的习惯（[备份与恢复指引](docs/BACKUP_RESTORE.md)）。
 - **只提供 Apple Silicon 版 macOS 安装包**：Intel 芯片 Mac、Linux 与需要自定义模块的用法，请按下方「首次在本机安装准备」走源码部署。
 

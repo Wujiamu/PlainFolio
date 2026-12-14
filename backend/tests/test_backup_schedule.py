@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import shlex
 import subprocess
 import sys
 
@@ -140,6 +141,26 @@ def test_cron_escapes_percent_for_crontab() -> None:
     # crontab 把未转义的百分号当换行，因此 date 的格式串必须写成 \%Y 等。
     assert re.search(r"(?<!\\)%", line) is None, line
     assert r"\%Y\%m\%d-\%H\%M\%S" in line
+
+
+def test_cron_escapes_percent_in_paths_without_double_escaping() -> None:
+    backup_dir = Path('/mnt/lwb-fixture/备份 100% "案卷"')
+    out = run_cli("--target", "cron", "--project-root", FAKE_PROJECT,
+                  "--backup-dir", str(backup_dir)).stdout
+    line = next(line for line in out.splitlines()
+                if line.strip() and not line.lstrip().startswith("#"))
+
+    # 路径里的 % 也必须转义，否则 cron 会把命令行截断。
+    assert re.search(r"(?<!\\)%", line) is None, line
+    # 已有的 date 格式只转义一层，不能出现 \\% 双重转义。
+    assert r"\%Y\%m\%d-\%H\%M\%S" in line
+    assert r"\\%" not in line
+
+    # 模拟 cron：先把 \% 还原成 %，再按 shell 规则拆参数。
+    command = " ".join(line.split()[5:]).replace(r"\%", "%")
+    tokens = shlex.split(command)
+    destination = tokens[tokens.index("--destination") + 1]
+    assert destination == f'{backup_dir}/$(date +%Y%m%d-%H%M%S)'
 
 
 # --- windows-task ----------------------------------------------------------

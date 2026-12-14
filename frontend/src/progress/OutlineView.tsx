@@ -8,7 +8,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ContextMenu, kindMenuItems, nearestEdge, nodeMenuItems } from './interactions';
 import type { Edge } from './interactions';
 import { kindLabel, relationLabel, stateLabel } from './rules';
-import { agentBadgeState, buildTree, flattenTree, linkKindLabel, pendingNodeIds } from './tree';
+import { agentBadgeState, buildTree, flattenTree, linkKindLabel } from './tree';
 import type { TreeNode } from './tree';
 import type { CommandResult, ProgressCommand, ProgressNode, ProgressRules, ProgressSnapshot } from './types';
 
@@ -31,7 +31,6 @@ export function OutlineView({ snapshot, rules, selectedId, collapsedIds, readOnl
 }) {
   const tree = useMemo(() => buildTree(snapshot.nodes), [snapshot.nodes]);
   const flat = useMemo(() => flattenTree(tree), [tree]);
-  const pending = useMemo(() => pendingNodeIds(snapshot), [snapshot]);
   const linksByNode = useMemo(() => {
     const map = new Map<string, ProgressSnapshot['links']>();
     for (const link of snapshot.links) {
@@ -108,7 +107,6 @@ export function OutlineView({ snapshot, rules, selectedId, collapsedIds, readOnl
   function renderNode(item: TreeNode) {
     const { node } = item;
     const allowed = rules.containment[node.kind] ?? [];
-    const isPending = pending.has(node.id);
     const links = linksByNode.get(node.id) ?? [];
     const hasChildren = item.children.length > 0;
     const isCollapsed = collapsedIds.has(node.id);

@@ -40,6 +40,7 @@ def rel(
     kind: str,
     *,
     amount_cents: int | None = None,
+    currency: str | None = "CNY",
     credibility: str = "evidenced",
     source_count: int = 0,
     **extra,
@@ -51,6 +52,7 @@ def rel(
         "kind": kind,
         "credibility": credibility,
         "amount_cents": amount_cents,
+        "currency": currency,
         "source_count": source_count,
     }
     row.update(extra)
@@ -173,6 +175,58 @@ def test_fund_without_basis_ignores_null_amounts():
     assert audit_graph_topology(entities, relations) == []
 
 
+def test_mixed_currency_flows_are_not_summed_across_currencies():
+    # Regression: CNY 60,000 + USD 60,000 used to be summed to 120,000 元 and
+    # trip the CNY 100,000 threshold.  Amounts in different currencies must
+    # never be added together, and the CNY threshold only measures CNY flows.
+    entities = [ent("a", "甲公司"), ent("b", "乙公司")]
+    relations = [
+        rel("r1", "a", "b", "fund_flow", amount_cents=6_000_000, currency="CNY"),
+        rel("r2", "b", "a", "fund_flow", amount_cents=6_000_000, currency="USD"),
+    ]
+    assert only(audit_graph_topology(entities, relations), "fund_without_basis") == []
+
+
+def test_same_currency_flows_still_reach_threshold():
+    # Two CNY flows genuinely reach 100,000 元 and must still be reported.
+    entities = [ent("a", "甲公司"), ent("b", "乙公司")]
+    relations = [
+        rel("r1", "a", "b", "fund_flow", amount_cents=6_000_000, currency="CNY"),
+        rel("r2", "b", "a", "fund_flow", amount_cents=6_000_000, currency="CNY"),
+    ]
+    findings = only(audit_graph_topology(entities, relations), "fund_without_basis")
+    assert len(findings) == 1
+    assert findings[0]["relation_ids"] == ["r1", "r2"]
+    assert "120,000.00 元" in findings[0]["detail"]
+
+
+def test_unknown_currency_flow_is_not_treated_as_cny():
+    # Unknown currency stays unknown; a large raw minor-unit amount is never
+    # measured by the CNY threshold.
+    entities = [ent("a", "甲公司"), ent("b", "乙公司")]
+    relations = [
+        rel("r1", "a", "b", "fund_flow", amount_cents=20_000_000, currency=None),
+    ]
+    assert only(audit_graph_topology(entities, relations), "fund_without_basis") == []
+
+
+def test_unknown_currency_is_not_added_to_a_cny_total():
+    entities = [ent("a", "甲公司"), ent("b", "乙公司")]
+    relations = [
+        rel("r1", "a", "b", "fund_flow", amount_cents=6_000_000, currency="CNY"),
+        rel("r2", "b", "a", "fund_flow", amount_cents=6_000_000, currency=None),
+    ]
+    assert only(audit_graph_topology(entities, relations), "fund_without_basis") == []
+
+
+def test_non_cny_currency_is_not_measured_by_cny_threshold():
+    entities = [ent("a", "甲公司"), ent("b", "乙公司")]
+    relations = [
+        rel("r1", "a", "b", "fund_flow", amount_cents=20_000_000, currency="USD"),
+    ]
+    assert only(audit_graph_topology(entities, relations), "fund_without_basis") == []
+
+
 def test_basis_on_one_pair_does_not_cover_another_pair():
     entities = [ent("a"), ent("b"), ent("c")]
     relations = [
@@ -202,6 +256,49 @@ def test_contract_or_debt_without_fund_flow_is_reported(kind):
     assert "3,000,000.00 元" not in finding["detail"]  # cents, not yuan
     assert "30,000.00 元" in finding["detail"]
     assert set(finding) == FINDING_KEYS
+
+
+def test_contract_without_performance_renders_cny_as_yuan():
+    entities = [ent("a", "甲公司"), ent("b", "乙公司")]
+    relations = [
+        rel("r1", "a", "b", "contract", amount_cents=1_234_567, currency="CNY"),
+    ]
+    findings = only(
+        audit_graph_topology(entities, relations), "contract_without_performance"
+    )
+    assert len(findings) == 1
+    assert "12,345.67 元" in findings[0]["detail"]
+    assert "USD" not in findings[0]["detail"]
+
+
+def test_contract_without_performance_renders_foreign_currency_as_iso():
+    # Regression: a USD contract used to be described as "12,345.67 元".
+    entities = [ent("a", "甲公司"), ent("b", "乙公司")]
+    relations = [
+        rel("r1", "a", "b", "contract", amount_cents=1_234_567, currency="USD"),
+    ]
+    findings = only(
+        audit_graph_topology(entities, relations), "contract_without_performance"
+    )
+    assert len(findings) == 1
+    detail = findings[0]["detail"]
+    assert "12,345.67 USD" in detail
+    assert "元" not in detail
+
+
+def test_contract_without_performance_states_unknown_currency():
+    # Regression: an unlabelled amount must not be claimed as CNY.
+    entities = [ent("a", "甲公司"), ent("b", "乙公司")]
+    relations = [
+        rel("r1", "a", "b", "debt", amount_cents=1_234_567, currency=None),
+    ]
+    findings = only(
+        audit_graph_topology(entities, relations), "contract_without_performance"
+    )
+    assert len(findings) == 1
+    detail = findings[0]["detail"]
+    assert "12,345.67（未标币种）" in detail
+    assert "元" not in detail
 
 
 def test_contract_with_fund_flow_is_not_reported():
@@ -405,6 +502,7 @@ def test_alias_keys_are_supported():
             "relation_type": "fund_flow",
             "credibility": "suspected",
             "amount_cents": DEFAULT_LARGE_FUND_CENTS,
+            "currency": "CNY",
             "sources": [{"id": "s1"}],
         },
     ]

@@ -7,7 +7,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { NodeEditorDialog } from './NodeEditorDialog';
 import { defaultRules } from './rules';
-import type { CommandResult, ProgressNode } from './types';
+import type { CommandResult, ProgressCommand, ProgressNode } from './types';
 
 function node(overrides: Partial<ProgressNode> = {}): ProgressNode {
   return {
@@ -147,5 +147,43 @@ describe('NodeEditorDialog · 标题预设', () => {
       onClose={() => {}} onSubmit={() => okResult} />);
     const titles = screen.getAllByLabelText('标题');
     expect((titles[titles.length - 1] as HTMLElement).tagName).toBe('INPUT');
+  });
+});
+
+describe('NodeEditorDialog · 期限同步显式选择', () => {
+  it('默认不同步：不勾选时命令不带 sync_deadline', async () => {
+    const onSubmit = vi.fn((_command: ProgressCommand) => okResult);
+    render(<NodeEditorDialog mode="edit" node={node({ date_end: '2026-12-22' })}
+      rules={defaultRules} onClose={() => {}} onSubmit={onSubmit} />);
+    await userEvent.click(screen.getByRole('button', { name: '保存' }));
+    const command = onSubmit.mock.calls[0][0];
+    expect(command.type).toBe('update_node');
+    if (command.type !== 'update_node') throw new Error('unexpected command');
+    expect(command.changes.sync_deadline).toBeUndefined();
+  });
+
+  it('勾选后编辑命令带 sync_deadline: true，日期仍按原样提交', async () => {
+    const onSubmit = vi.fn((_command: ProgressCommand) => okResult);
+    render(<NodeEditorDialog mode="edit" node={node({ date_end: '2026-12-22' })}
+      rules={defaultRules} onClose={() => {}} onSubmit={onSubmit} />);
+    await userEvent.click(screen.getByLabelText(/同步到案件期限/));
+    await userEvent.click(screen.getByRole('button', { name: '保存' }));
+    const command = onSubmit.mock.calls[0][0];
+    expect(command.type).toBe('update_node');
+    if (command.type !== 'update_node') throw new Error('unexpected command');
+    expect(command.changes.sync_deadline).toBe(true);
+    expect(command.changes.date_end).toBe('2026-12-22');
+  });
+
+  it('新建节点勾选同步也带 sync_deadline', async () => {
+    const onSubmit = vi.fn((_command: ProgressCommand) => okResult);
+    render(<NodeEditorDialog mode="add" kind="stage" parentId={null} rules={defaultRules}
+      onClose={() => {}} onSubmit={onSubmit} />);
+    await userEvent.type(screen.getByLabelText('标题'), '开庭');
+    await userEvent.click(screen.getByLabelText(/同步到案件期限/));
+    await userEvent.click(screen.getByRole('button', { name: '创建' }));
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'add_node', title: '开庭', sync_deadline: true,
+    }));
   });
 });

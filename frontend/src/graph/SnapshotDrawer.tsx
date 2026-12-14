@@ -10,7 +10,7 @@ import {
   buildCanvasModel, buildSnapshotCanvasModel, buildSnapshotPayload, describeDiffEntry,
   diffHighlight, diffPayloads, pendingChangesInGraph,
 } from './model';
-import { channelLabel, credibilityRule } from './rules';
+import { channelLabel } from './rules';
 import { undoShortcutLabel } from '../ui/shortcuts';
 import type {
   CommandResult, ConsentAction, GraphCommandRunner, GraphRules, GraphSnapshot,
@@ -569,9 +569,4 @@ export function SnapshotDrawer({
       </div>
     </dialog>
   );
-}
-
-/** 导出给测试：确认四档图例在快照视图中也使用同一套规则。 */
-export function snapshotCredibilityRule(rules: GraphRules, value: string) {
-  return credibilityRule(rules, value);
 }

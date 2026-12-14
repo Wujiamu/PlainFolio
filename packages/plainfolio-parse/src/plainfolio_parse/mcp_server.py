@@ -121,7 +121,7 @@ def parse_file(path: str, output_path: str | None = None,
         hits = []
         for unit in result.units:
             if unit.text:
-                hits.extend(extract_exact_values(unit.text))
+                hits.extend(extract_exact_values(unit.text, unit.locator))
         markdown = render_parse_result_markdown(result, source_name=resolved.name,
                                                exact_values=hits)
         target = path_fence.resolve_writable_output(output_path, roots,
@@ -185,7 +185,7 @@ def scan_exact_values(paths: list[str], ocr_model_dir: str | None = None,
         for unit in result.units:
             if not unit.text:
                 continue
-            for hit in extract_exact_values(unit.text):
+            for hit in extract_exact_values(unit.text, unit.locator):
                 all_hits.append(hit)
                 hits.append({"source": str(path), "unit_key": unit.unit_key,
                              **hit.to_dict()})

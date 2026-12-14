@@ -1,7 +1,7 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useRef, useState } from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ClaimsPanel } from './ClaimsPanel';
 import { buildClaimsFixture } from './fixtures';
 import type { ClaimCommand, ClaimExecutor, ClaimSnapshot } from './types';
@@ -48,6 +48,22 @@ describe('ClaimsPanel · 基线', () => {
     expect(container.querySelector('[data-role="total"]')!.getAttribute('data-to')).toBe('140240000');
     expect(container.querySelectorAll('[data-role="bar"]')).toHaveLength(5);
     expect(container.querySelector('[data-kind="deduction"]')).toBeTruthy();
+  });
+
+  it('原有诉请页可查看并逐条处理分组提案', async () => {
+    const saved = buildClaimsFixture().getSnapshot();
+    const group = saved.groups[0];
+    const onCommand = vi.fn(() => ({ ok: true as const, snapshot: saved }));
+    render(<ClaimsPanel snapshot={{ ...saved, pending_count: saved.pending_count + 1,
+      pending_group_changes: [{ id: 'candidate-group', seq: 99, command: 'update_group',
+        group_id: group.id, group_title: group.title, created_at: '2026-12-05T00:00:00Z',
+        before: group, after: { ...group, title: '更名待确认', note: '后续处理', currency: 'USD' } }],
+    }} onCommand={onCommand} />);
+    const card = screen.getByText('修改分组').closest('li')!;
+    expect(within(card).getByText('CNY → USD')).toBeTruthy();
+    expect(card.textContent).toContain('后续处理');
+    await userEvent.click(within(card).getByRole('button', { name: '确认「更名待确认」' }));
+    expect(onCommand).toHaveBeenCalledWith({ type: 'accept_change', change_id: 'candidate-group' });
   });
 });
 

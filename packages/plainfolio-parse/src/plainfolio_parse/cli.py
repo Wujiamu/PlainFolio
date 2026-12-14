@@ -164,7 +164,7 @@ def _all_hits(result: ParseResult) -> list[ExactValueHit]:
     hits: list[ExactValueHit] = []
     for unit in result.units:
         if unit.text:
-            hits.extend(extract_exact_values(unit.text))
+            hits.extend(extract_exact_values(unit.text, unit.locator))
     return hits
 
 
@@ -303,7 +303,7 @@ def _cmd_scan_values(args: argparse.Namespace) -> int:
         for unit in result.units:
             if not unit.text:
                 continue
-            for hit in extract_exact_values(unit.text):
+            for hit in extract_exact_values(unit.text, unit.locator):
                 file_hits += 1
                 all_hits.append(hit)
                 hits.append({"source": str(path), "unit_key": unit.unit_key,

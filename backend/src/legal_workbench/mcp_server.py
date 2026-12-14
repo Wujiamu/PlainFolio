@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import functools
 import inspect
+import json
 import logging
 import sys
 import uuid
@@ -26,6 +27,10 @@ from collections.abc import Iterable
 from typing import Any, Callable, Literal
 
 from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
+from mcp.types import CallToolResult, TextContent
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from . import (agent_access, analysis, audit, cases, checklists, coverage_ledger, imports,
                inbox, jobs, materials, parsing, progress, search, source_notes)
@@ -34,7 +39,8 @@ from .db import get_session_factory
 from .errors import ErrorCode, WorkbenchError
 from .modules import ALL_MODULES, parse_enabled_modules
 from .schemas import (AnnotationBBox, CreateAnnotationInput, InitChecklistInput, ListAnnotationsInput,
-                      ReviewStatus, SearchMode, SearchScope, StatementKind, StrictCents,
+                      SearchMode, SearchScope, StatementKind, StrictBps, StrictCents,
+                      StrictRevision,
                       AddNodeInput, AddRelationInput, InsertFragmentInput, LinkNodeInput,
                       LinkTarget, MoveNodeInput, NodeChanges, NodeRevisionInput,
                       RemoveRelationInput, SetActiveStageInput, UnlinkInput,
@@ -50,7 +56,22 @@ logging.basicConfig(stream=sys.stderr, level=logging.WARNING,
                     format="%(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("legal_workbench.mcp")
 
-server = FastMCP("legal-workbench")
+class WorkbenchMCP(FastMCP):
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+        try:
+            return await super().call_tool(name, arguments)
+        except ToolError as exc:
+            error = exc.__cause__
+            if not isinstance(error, WorkbenchError):
+                raise
+            payload = {"code": error.code.value, "message": error.message, "details": error.details}
+            return CallToolResult(
+                isError=True, structuredContent=payload,
+                content=[TextContent(type="text", text=json.dumps(payload, ensure_ascii=False, default=str))],
+            )
+
+
+server = WorkbenchMCP("legal-workbench")
 
 # --- 工具归属（模块裁剪的唯一真相源）----------------------------------------
 # 键是工具函数的 Python 名（注册名除 export-chart-audit-bundle 外与之相同）；
@@ -249,6 +270,10 @@ def list_cases(offset: int = 0, limit: int = 50) -> dict[str, Any]:
                 {"mode": policy.mode, "action": "list_cases",
                  "remedy": agent_access.grant_command()},
             )
+        try:
+            _run(lambda s: s.execute(text("SELECT 1")).scalar_one())
+        except SQLAlchemyError as exc:
+            raise WorkbenchError(ErrorCode.INTERNAL_ERROR, "数据库探活失败") from exc
         return {"items": [], "offset": 0, "limit": 0, "total": 0, "mode": policy.mode}
     if policy.mode == agent_access.ALLOWLIST:
         result = _run(lambda s: cases.list_cases_by_ids(
@@ -325,9 +350,16 @@ def search_case(case_id: str, query: str, mode: str = "literal", scope: str = "o
                 currency: str | None = None, offset: int = 0,
                 limit: int = 20) -> dict[str, Any]:
     """在案件内检索：literal、identifier、amount（需 currency）、date。"""
+    case_uuid = _uuid(case_id, "case_id")
     result = _run(lambda s: search.search_case(
-        s, case_id=_uuid(case_id, "case_id"), query=query, mode=SearchMode(mode),
+        s, case_id=case_uuid, query=query, mode=SearchMode(mode),
         scope=SearchScope(scope), currency=currency, offset=offset, limit=limit))
+    # A hit carries the full immutable fragment in ``source.text``; that is what
+    # the agent actually read.  Analysis-scope hits have no file version.
+    for hit in result.hits:
+        if hit.source is not None:
+            coverage_ledger.record_read(case_uuid, hit.source.file_version_id,
+                                        segment_id=hit.source.source_ref)
     return result.model_dump(mode="json")
 
 
@@ -340,9 +372,11 @@ def read_source(case_id: str, source_ref: str, context_chars: int = 200) -> dict
         s, case_id=case_uuid, source_ref=_uuid(source_ref, "source_ref"),
         context_chars=context_chars))
     if result.file_version_id is not None:
-        raw_page = (result.locator or {}).get("page")
-        page_num = raw_page if isinstance(raw_page, int) and not isinstance(raw_page, bool) else None
-        coverage_ledger.record_read(case_uuid, result.file_version_id, page=page_num)
+        # The returned segment is complete; the context excerpts are not, so
+        # only the fragment itself is recorded.  No page is assumed here: the
+        # ledger derives pages from the fragment's own locator.
+        coverage_ledger.record_read(case_uuid, result.file_version_id,
+                                    segment_id=result.source_ref)
     return result.model_dump(mode="json")
 
 
@@ -414,16 +448,12 @@ def save_analysis(case_id: str, title: str, content: str, statement_kind: str,
     case_uuid = _uuid(case_id, "case_id")
 
     def _op(s):
-        saved = analysis.save_analysis(
+        return analysis.save_analysis_with_coverage(
             s, _storage(), case_id=case_uuid, title=title, content=content,
             statement_kind=StatementKind(statement_kind),
             source_refs=[_uuid(ref, "source_ref") for ref in source_refs],
             analysis_id=_uuid(analysis_id, "analysis_id") if analysis_id else None,
             expected_revision=expected_revision)
-        coverage_ledger.record_ledger_for_version(
-            s, case_id=case_uuid, analysis_version_id=saved.version_id, actor="agent"
-        )
-        return saved
 
     result = _run(_op)
     return result.model_dump(mode="json")
@@ -434,11 +464,7 @@ def save_analysis(case_id: str, title: str, content: str, statement_kind: str,
 def review_analysis(case_id: str, analysis_id: str, version_id: str,
                     expected_revision: int, review_status: str) -> dict[str, Any]:
     """标记分析版本审核状态（pending/approved/rejected），不修改正文。"""
-    result = _run(lambda s: analysis.review_analysis(
-        s, case_id=_uuid(case_id, "case_id"), analysis_id=_uuid(analysis_id, "analysis_id"),
-        version_id=_uuid(version_id, "version_id"), expected_revision=expected_revision,
-        review_status=ReviewStatus(review_status)))
-    return result.model_dump(mode="json")
+    raise WorkbenchError(ErrorCode.FORBIDDEN, "请由承办人在网页复核分析")
 
 
 @server.tool()
@@ -455,13 +481,28 @@ def get_analysis_version(case_id: str, analysis_id: str, version_id: str) -> dic
 @_case_guard
 def export_chart_audit_bundle(case_id: str, chart_type: Literal["graph", "claims"],
                               target_id: str, profile: Literal["client", "court"],
-                              snapshot_id: str | None = None) -> dict[str, Any]:
-    """只读复核审计包。每条出处绑定同案原文，附完整程序预检。"""
+                              snapshot_id: str | None = None,
+                              relation_kinds: list[str] | None = None,
+                              include_disputed: bool = False,
+                              currency: str | None = None,
+                              excluded_suspected: list[str] | None = None) -> dict[str, Any]:
+    """只读复核审计包。每条出处绑定同案原文，附完整程序预检。
+
+    范围参数与 preflight/citation 同一口径（缺省即旧行为）；本工具仍是只读，
+    不新增豁免或权限能力。
+    """
     from . import chart_export
 
+    scope = None
+    if relation_kinds is not None or currency is not None or include_disputed:
+        scope = chart_export.ChartGraphScope(
+            relation_kinds=relation_kinds, include_disputed=include_disputed, currency=currency)
     request = chart_export.ChartRequest(
         chart_type=chart_type, target_id=_uuid(target_id, "target_id"), profile=profile,
         snapshot_id=_uuid(snapshot_id, "snapshot_id") if snapshot_id is not None else None,
+        excluded_suspected=[_uuid(item, "excluded_suspected")
+                            for item in excluded_suspected or []],
+        graph_scope=scope,
     )
     result = _run(lambda session: chart_export.build_chart_audit_bundle(
         session, _uuid(case_id, "case_id"), request))
@@ -496,7 +537,7 @@ def build_server(enabled_modules: Iterable[str] | None = None) -> FastMCP:
     enabled = ALL_MODULES if enabled_modules is None else tuple(enabled_modules)
     if set(ALL_MODULES) <= set(enabled):
         return server
-    narrowed = FastMCP("legal-workbench")
+    narrowed = WorkbenchMCP("legal-workbench")
     for tool in server._tool_manager.list_tools():  # noqa: SLF001 - the only listing API
         allowed = TOOL_MODULES[tool.fn.__name__]
         if not any(module in enabled for module in allowed):
@@ -612,11 +653,13 @@ def progress_move_node(case_id: str, node_id: str, expected_revision: int,
 @_case_guard
 def progress_insert_fragment(case_id: str, fragment_key: str,
                              parent_id: str | None = None,
-                             before_node_id: str | None = None) -> dict[str, Any]:
+                             before_node_id: str | None = None,
+                             request_key: str | None = None) -> dict[str, Any]:
     """在规则允许的位置插入模板片段（如二审、执行）。before_node_id 指定插到某节点之前（审查 N2）。"""
     payload = InsertFragmentInput(case_id=_uuid(case_id, "case_id"), fragment_key=fragment_key,
                                   parent_id=_uuid(parent_id, "parent_id") if parent_id else None,
-                                  before_node_id=_uuid(before_node_id, "before_node_id") if before_node_id else None)
+                            before_node_id=_uuid(before_node_id, "before_node_id") if before_node_id else None,
+                            request_key=request_key)
     return _run(lambda s: progress.insert_fragment(s, payload, actor="agent", entry="mcp")).model_dump(mode="json")
 
 
@@ -1238,16 +1281,16 @@ def add_matrix_proposition(
     title: str,
     category: str | None = None,
 ) -> dict[str, Any]:
-    """新增待证事实矩阵列。"""
+    """提交新增待证事实矩阵列候选（Agent 写入默认待确认，不直接改正式矩阵）。"""
     from . import evidence_matrix
-    from .schemas import AddMatrixPropositionInput
+    from .schemas import ProposeMatrixPropositionInput
 
-    payload = AddMatrixPropositionInput(
+    payload = ProposeMatrixPropositionInput(
         case_id=_uuid(case_id, "case_id"),
         title=title,
         category=category,
     )
-    return _run(lambda s: evidence_matrix.add_proposition(s, payload)).model_dump(mode="json")
+    return _run(lambda s: evidence_matrix.propose_proposition(s, payload)).model_dump(mode="json")
 
 
 @server.tool()
@@ -1260,21 +1303,36 @@ def upsert_matrix_cell(
     material_id: str | None = None,
     note: str | None = None,
     source_ref: str | None = None,
+    expected_revision: int | None = None,
+    clear_note: bool = False,
+    clear_source: bool = False,
 ) -> dict[str, Any]:
-    """写入或更新证据覆盖矩阵单元格（evidence_item_id 与 material_id 二选一）。"""
-    from . import evidence_matrix
-    from .schemas import UpsertMatrixCellInput
+    """提交矩阵单元格写入候选（evidence_item_id 与 material_id 二选一，待确认）。
 
-    payload = UpsertMatrixCellInput(
+    省略的 note/source_ref 保留正式单元格原值；显式清空请用 clear_note/clear_source。
+    source_ref 必须是本案真实片段（UUID 或 seg:UUID）；既有格必须带 expected_revision
+    做 CAS，缺失或过期返回 conflict/invalid_input。
+    """
+    from . import evidence_matrix
+    from .schemas import ProposeMatrixCellInput
+
+    fields: dict[str, Any] = {}
+    if note is not None:
+        fields["note"] = note
+    if source_ref is not None:
+        fields["source_ref"] = source_ref
+    payload = ProposeMatrixCellInput(
         case_id=_uuid(case_id, "case_id"),
         proposition_id=_uuid(proposition_id, "proposition_id"),
         evidence_item_id=_uuid(evidence_item_id, "evidence_item_id") if evidence_item_id else None,
         material_id=_uuid(material_id, "material_id") if material_id else None,
         strength=strength,
-        note=note,
-        source_ref=source_ref,
+        expected_revision=expected_revision,
+        clear_note=clear_note,
+        clear_source=clear_source,
+        **fields,
     )
-    return _run(lambda s: evidence_matrix.upsert_cell(s, payload)).model_dump(mode="json")
+    return _run(lambda s: evidence_matrix.propose_cell(s, payload)).model_dump(mode="json")
 
 
 @server.tool()
@@ -1331,12 +1389,19 @@ def get_claim_exposure(case_id: str) -> dict[str, Any]:
 def save_claim_scenario(
     case_id: str,
     scenario_kind: Literal["conservative", "baseline", "optimistic"],
-    recovery_rate_bps: int,
+    recovery_rate_bps: StrictBps,
     currency: str = "CNY",
     litigation_cost_cents: StrictCents = 0,
     note: str | None = None,
+    scenario_id: str | None = None,
+    expected_revision: StrictRevision | None = None,
 ) -> dict[str, Any]:
-    """配置或更新案件风险敞口情景参数（整数万分比与整数分）。"""
+    """配置或更新案件风险敞口情景参数（整数万分比与整数分）。
+
+    创建/更新合同与 HTTP 一致：省略 ``scenario_id`` 与 ``expected_revision`` 即首建
+    （同案同币种同档位已存在会冲突）；两者同时给出才按 id + revision 更新。
+    金额与基点用严格整数类型，JSON 布尔或浮点在此处即被拒绝，而不是被静默取整。
+    """
     from . import claims
     from .schemas import SaveClaimScenarioInput
 
@@ -1347,14 +1412,21 @@ def save_claim_scenario(
         recovery_rate_bps=recovery_rate_bps,
         litigation_cost_cents=litigation_cost_cents,
         note=note,
+        scenario_id=_uuid(scenario_id, "scenario_id") if scenario_id else None,
+        expected_revision=expected_revision,
     )
     return _run(lambda s: claims.save_scenario(s, payload)).model_dump(mode="json")
 
 
 @server.tool()
 @_case_guard
-def list_review_links(case_id: str, analysis_id: str | None = None) -> dict[str, Any]:
-    """读取左右分屏文件核对台的已登记锚点。"""
+def list_review_links(
+    case_id: str,
+    analysis_id: str | None = None,
+    analysis_version_id: str | None = None,
+    document_sha256: str | None = None,
+) -> dict[str, Any]:
+    """读取左右分屏文件核对台的已登记锚点（可按分析版本或粘贴正文摘要过滤）。"""
     from . import review_workbench
 
     return _run(
@@ -1362,6 +1434,10 @@ def list_review_links(case_id: str, analysis_id: str | None = None) -> dict[str,
             s,
             _uuid(case_id, "case_id"),
             analysis_id=_uuid(analysis_id, "analysis_id") if analysis_id else None,
+            analysis_version_id=(
+                _uuid(analysis_version_id, "analysis_version_id") if analysis_version_id else None
+            ),
+            document_sha256=document_sha256,
         )
     ).model_dump(mode="json")
 
@@ -1375,18 +1451,28 @@ def add_review_link(
     char_start: int,
     char_end: int,
     analysis_id: str | None = None,
+    analysis_version_id: str | None = None,
+    document_text: str | None = None,
     source_ref: str | None = None,
     target_material_id: str | None = None,
     page_no: int | None = None,
     note: str | None = None,
 ) -> dict[str, Any]:
-    """写入分屏核对台锚点候选（含 legal_relation 法律关系归纳锚点，agent 写入默认 pending 待确认）。"""
+    """写入分屏核对台锚点候选（含 legal_relation 法律关系归纳锚点，agent 写入默认 pending 待确认）。
+
+    省略 ``analysis_version_id`` 时绑定该分析的真实当前版本；绑定正文 offset 必须与
+    对应原文一致。``document_text`` 仅用于核对 offset 与生成摘要，绝不落正文副本。
+    """
     from . import review_workbench
     from .schemas import CreateReviewLinkInput
 
     payload = CreateReviewLinkInput(
         case_id=_uuid(case_id, "case_id"),
         analysis_id=_uuid(analysis_id, "analysis_id") if analysis_id else None,
+        analysis_version_id=(
+            _uuid(analysis_version_id, "analysis_version_id") if analysis_version_id else None
+        ),
+        document_text=document_text,
         anchor_text=anchor_text,
         anchor_kind=anchor_kind,
         char_start=char_start,

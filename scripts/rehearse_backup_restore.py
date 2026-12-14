@@ -8,10 +8,10 @@ from __future__ import annotations
 import json
 import os
 import pathlib
-import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 from datetime import date
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -22,19 +22,10 @@ from sqlalchemy.engine import make_url  # noqa: E402
 
 from legal_workbench import analysis, backup, cases, consistency, imports, parsing, search, time_entries, worker  # noqa: E402
 from legal_workbench.config import load_settings, pg_env, resolve_pg_bin  # noqa: E402
-from legal_workbench.db import configure_engine, get_engine, get_session_factory  # noqa: E402
+from legal_workbench.db import configure_engine, get_engine, get_session_factory, reset_engine  # noqa: E402
 from legal_workbench.schemas import (AddTimeEntryInput, ArchiveCaseInput, SearchMode,
                                      StatementKind)  # noqa: E402
-from legal_workbench.storage import Storage  # noqa: E402
-
-SCRATCH_DB = "legal_workbench_rehearsal"
-RESTORE_DB = "legal_workbench_rehearsal_restored"
-WORK = pathlib.Path(tempfile.gettempdir()) / "lwb-rehearsal"
-SOURCE = WORK / "source"
-DATA = WORK / "data"
-BACKUP = WORK / "backup"
-RESTORED_DATA = WORK / "restored-data"
-
+from legal_workbench.storage import Storage, hash_file  # noqa: E402
 
 def make_url_for(base: str, database: str) -> str:
     return make_url(base).set(database=database).render_as_string(hide_password=False)
@@ -43,20 +34,40 @@ def make_url_for(base: str, database: str) -> str:
 def main() -> int:
     settings = load_settings()
     admin_url = make_url_for(settings.migration_url, "postgres")
-    scratch_url = make_url_for(settings.migration_url, SCRATCH_DB)
-    scratch_app_url = make_url_for(settings.database_url, SCRATCH_DB)
-    restore_url = make_url_for(settings.migration_url, RESTORE_DB)
+    token = uuid.uuid4().hex[:12]
+    scratch_db = f"lwb_rehearsal_{token}"
+    restore_db = f"lwb_restored_{token}"
+    created: list[str] = []
+    try:
+        with tempfile.TemporaryDirectory(prefix="lwb-rehearsal-") as temporary:
+            with psycopg.connect(admin_url, autocommit=True) as conn:
+                for name in (scratch_db, restore_db):
+                    conn.execute(psycopg.sql.SQL("CREATE DATABASE {}").format(psycopg.sql.Identifier(name)))
+                    created.append(name)
+            return run_rehearsal(settings, pathlib.Path(temporary), scratch_db, restore_db)
+    finally:
+        reset_engine()
+        if created:
+            with psycopg.connect(admin_url, autocommit=True) as conn:
+                for name in reversed(created):
+                    conn.execute(psycopg.sql.SQL("DROP DATABASE {} WITH (FORCE)").format(
+                        psycopg.sql.Identifier(name)))
 
-    shutil.rmtree(WORK, ignore_errors=True)
-    SOURCE.mkdir(parents=True)
-    (SOURCE / "虚构合同.txt").write_bytes(
-        "TEST-ONLY 合同约定金额100元。\n\n第二段：交付期限为2024年1月1日。".encode())
-    (SOURCE / "虚构附件.txt").write_bytes("TEST-ONLY 附件正文，金额1000元。".encode())
 
-    with psycopg.connect(admin_url, autocommit=True) as conn:
-        for name in (SCRATCH_DB, RESTORE_DB):
-            conn.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
-            conn.execute(f'CREATE DATABASE "{name}"')
+def run_rehearsal(settings, work: pathlib.Path, scratch_db: str, restore_db: str) -> int:
+    source = work / "source"
+    data = work / "data"
+    backup_dir = work / "backup"
+    restored_data = work / "restored-data"
+    scratch_url = make_url_for(settings.migration_url, scratch_db)
+    scratch_app_url = make_url_for(settings.database_url, scratch_db)
+    restore_url = make_url_for(settings.migration_url, restore_db)
+    restore_app_url = make_url_for(settings.database_url, restore_db)
+
+    source.mkdir()
+    (source / "虚构合同.txt").write_text(
+        "TEST-ONLY 合同约定金额100元。\n\n第二段：交付期限为2024年1月1日。", encoding="utf-8")
+    (source / "虚构附件.txt").write_text("TEST-ONLY 附件正文，金额1000元。", encoding="utf-8")
 
     env = pg_env(extra={"LWB_MIGRATION_URL": scratch_url})
     migrated = subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"],
@@ -68,10 +79,10 @@ def main() -> int:
 
     os.environ["LWB_DATABASE_URL"] = scratch_app_url
     os.environ["LWB_MIGRATION_URL"] = scratch_url
-    os.environ["LWB_DATA_ROOT"] = str(DATA)
-    os.environ["LWB_IMPORT_ROOTS"] = str(SOURCE)
+    os.environ["LWB_DATA_ROOT"] = str(data)
+    os.environ["LWB_IMPORT_ROOTS"] = str(source)
     configure_engine(scratch_app_url)
-    storage = Storage(root=DATA)
+    storage = Storage(root=data)
     session = get_session_factory()()
 
     created = cases.create_case(session, title="TEST-ONLY 恢复演练案件")
@@ -82,7 +93,7 @@ def main() -> int:
         case_id=created.case_id, node_title="TEST-ONLY 阅卷", hours=0.25,
         work_date=date.today()))
     intake = imports.create_intake(session, storage, case_id=created.case_id,
-                                   source_path=str(SOURCE), source_label="TEST-ONLY",
+                                   source_path=str(source), source_label="TEST-ONLY",
                                    request_key="rehearsal-1")
     worker.run_worker(get_engine(), storage, once=True)
     materials_list, _total, _case_total, _cats = (
@@ -92,6 +103,10 @@ def main() -> int:
                               mode=SearchMode.LITERAL)
     amount = search.search_case(session, case_id=created.case_id, query="100",
                                 mode=SearchMode.AMOUNT, currency="CNY")
+    if not hits.hits or not amount.hits:
+        print("RESTORE_REHEARSAL_OK = False (源数据库的合成检索未命中)")
+        session.close()
+        return 1
     saved = analysis.save_analysis(session, storage, case_id=created.case_id,
                                    title="虚构分析", content="结论：合同有效。",
                                    statement_kind=StatementKind.AGENT_ANALYSIS,
@@ -114,19 +129,20 @@ def main() -> int:
 
     pg_bin_path = resolve_pg_bin(settings=settings)
     pg_bin = str(pg_bin_path) if pg_bin_path else None
-    result = backup.create_backup(session, storage, BACKUP,
+    result = backup.create_backup(session, storage, backup_dir,
                                   database_url=scratch_app_url,
                                   pg_bin=pg_bin)
     print("BACKUP:", json.dumps({"files": result.file_count, "bytes": result.total_bytes,
                                  "db_sha256": result.database_sha256[:16],
                                  "complete": result.complete}, ensure_ascii=False))
-    manifest = backup.verify_backup(BACKUP)
+    manifest = backup.verify_backup(backup_dir)
     print("MANIFEST verified: schema", manifest["schema_version"],
           "files", len(manifest["files"]))
 
-    report = backup.restore_backup(BACKUP, data_root=RESTORED_DATA,
-                                   database_url=restore_url,
+    report = backup.restore_backup(backup_dir, data_root=restored_data,
+                                   database_url=restore_app_url, migration_url=restore_url,
                                    pg_bin=pg_bin)
+    session.close()
     print("RESTORE:", json.dumps(report, ensure_ascii=False))
 
     with psycopg.connect(restore_url) as conn:
@@ -172,16 +188,13 @@ def main() -> int:
                                 and time_row[2] == "manual"),
     }
     for entry in manifest["files"]:
-        path = RESTORED_DATA / entry["relative_path"]
-        checks[f"file_{path.name}"] = path.is_file() and path.stat().st_size == entry["size"]
-    print("CHECKS:", json.dumps(checks, ensure_ascii=False, indent=1))
-    ok = all(checks.values())
-    print("RESTORE_REHEARSAL_OK =", ok)
-
+        path = restored_data / entry["relative_path"]
+        checks[f"file_{entry['relative_path']}"] = (
+            path.is_file() and hash_file(path) == (entry["sha256"], entry["size"]))
     # Searching the restored database proves the index survived, not just the rows.
-    configure_engine(make_url_for(settings.database_url, RESTORE_DB))
+    configure_engine(restore_app_url)
     restored_session = get_session_factory()()
-    restored_storage = Storage(root=RESTORED_DATA)
+    restored_storage = Storage(root=restored_data)
     restored_hits = search.search_case(restored_session, case_id=created.case_id,
                                        query="合同", mode=SearchMode.LITERAL)
     restored_amount = search.search_case(restored_session, case_id=created.case_id,
@@ -195,15 +208,18 @@ def main() -> int:
           "orphans =", len(restored_consistency.orphan_files))
     restored_session.close()
 
-    from legal_workbench.db import reset_engine
-
-    reset_engine()
-    with psycopg.connect(admin_url, autocommit=True) as conn:
-        for name in (SCRATCH_DB, RESTORE_DB):
-            conn.execute(
-                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-                "WHERE datname = %s AND pid <> pg_backend_pid()", (name,))
-            conn.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+    checks.update({
+        "search_before": before["literal_hits"] > 0 and before["amount_hits"] > 0,
+        "search_restored": restored_hits.total == before["literal_hits"]
+                           and restored_amount.total == before["amount_hits"]
+                           and bool(restored_amount.hits)
+                           and str(restored_amount.hits[0].amount) == before["amount_value"],
+        "consistency_before": consistency_before.ok,
+        "consistency_restored": restored_consistency.ok,
+    })
+    print("CHECKS:", json.dumps(checks, ensure_ascii=False, indent=1))
+    ok = all(checks.values())
+    print("RESTORE_REHEARSAL_OK =", ok)
     return 0 if ok else 1
 
 

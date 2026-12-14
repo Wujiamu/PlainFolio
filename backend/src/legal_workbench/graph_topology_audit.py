@@ -1,26 +1,11 @@
-"""Deterministic topology audit for the relation graph (P2-G3, structural holes).
+"""关系图结构洞（拓扑审计）纯函数检测模块。
 
-Pure function: no database access, no LLM, no mutation of the caller's rows.
-The caller passes already-loaded entity/relation rows (plain dicts or any
-``Mapping``) and gets back a list of findings that point at the structural
-gaps a case file usually shows:
-
-* ``fund_without_basis``            large money movements with no contract,
-  debt or equity/control relation to explain them;
-* ``contract_without_performance``  a contract/debt with no fund flow at all
-  (performance or disbursement evidence still has to be checked);
-* ``guarantee_without_source``      a guarantee edge that cites no source
-  (guarantee contract, shareholder resolution, ...);
-* ``isolated_entity``               an entity floating with no valid edge.
-
-Relation kinds mirror :mod:`legal_workbench.graph_rules` (``debt`` — not
-``loan`` — plus ``fund_flow``, ``contract``, ``equity_control``, ``guarantee``).
-The audit only looks at the sub-graph of entities that are currently in the
-graph: rows with ``removed_at`` set, edges whose credibility is
-``ruled_out`` and edges pointing at unknown/removed entities are ignored.
-
-Output ordering is stable: findings are emitted rule by rule, and sorted
-inside each rule, so two callers with the same input always get the same list.
+不读写数据库、不调用大模型、不修改输入数据。基于图内有效主体与非 ``ruled_out`` 关系边，
+按固定规则顺序与确定性排序输出四类结构性缺口告警：
+- ``fund_without_basis``：大额人民币资金往来（默认 >= 100,000 元，绝不跨币种折算）缺少合同/借贷/股权依据；
+- ``contract_without_performance``：存在合同或债权债务关系但无任何资金流向支撑；
+- ``guarantee_without_source``：担保边未绑定任何出处依据；
+- ``isolated_entity``：图内主体无任何有效关联边。
 """
 from __future__ import annotations
 
@@ -32,6 +17,11 @@ from typing import Any
 __all__ = ["audit_graph_topology"]
 
 DEFAULT_LARGE_FUND_CENTS = 10_000_000
+
+# ``large_fund_cents`` is denominated in CNY cents, so it only measures CNY
+# fund flows.  Amounts in other (or unknown) currencies are never converted or
+# added into a CNY total.
+LARGE_FUND_CURRENCY = "CNY"
 
 # Vocabulary copied from graph_rules.RELATION_KINDS; the parity test keeps the
 # two in sync.
@@ -54,6 +44,7 @@ class _Edge:
     to_id: str
     kind: str | None
     amount_cents: int
+    currency: str | None
     source_count: int
 
 
@@ -90,6 +81,15 @@ def _amount_cents(row: Mapping[str, Any]) -> int:
         return 0
 
 
+def _currency(row: Mapping[str, Any]) -> str | None:
+    """Normalise a currency code; ``None`` means unknown (never assumed CNY)."""
+    value = row.get("currency")
+    if value is None:
+        return None
+    text = str(value).strip().upper()
+    return text or None
+
+
 def _source_count(row: Mapping[str, Any]) -> int:
     value = row.get("source_count")
     if value is not None:
@@ -107,6 +107,21 @@ def _pair(left: str, right: str) -> tuple[str, str]:
 
 def _yuan(cents: int) -> str:
     return f"{cents / 100:,.2f} 元"
+
+
+def _money(cents: int, currency: str | None) -> str:
+    """Format an amount with an explicit currency.
+
+    Only CNY is rendered as ``元``; a known foreign currency keeps its ISO
+    code, and an unknown currency is stated as such instead of being shown as
+    CNY.
+    """
+    amount = f"{cents / 100:,.2f}"
+    if currency is None:
+        return f"{amount}（未标币种）"
+    if currency == LARGE_FUND_CURRENCY:
+        return f"{amount} 元"
+    return f"{amount} {currency}"
 
 
 def _finding(
@@ -151,6 +166,10 @@ def _load_entities(
 def _load_edges(
     relations: Sequence[Mapping[str, Any]], entity_ids: set[str]
 ) -> list[_Edge]:
+    """过滤并标准化参与拓扑审计的有效关系边。
+
+    忽略已删除、``ruled_out`` 或任一端点不在当前图主体集合 ``entity_ids`` 内的关系。
+    """
     edges: list[_Edge] = []
     for index, row in enumerate(relations):
         if not isinstance(row, Mapping) or _is_removed(row):
@@ -175,6 +194,7 @@ def _load_edges(
                 to_id=to_id,
                 kind=kind,
                 amount_cents=_amount_cents(row),
+                currency=_currency(row),
                 source_count=_source_count(row),
             )
         )
@@ -187,22 +207,31 @@ def _load_edges(
 def _fund_without_basis(
     edges: Sequence[_Edge], names: Mapping[str, str], large_fund_cents: int
 ) -> list[dict[str, Any]]:
-    funds: dict[tuple[str, str], list[_Edge]] = defaultdict(list)
+    """检出缺少合同/借贷/股权依据的大额人民币资金往来主体对。
+
+    按无序主体对与币种分组统计，仅当币种为 CNY 且累计金额达到 ``large_fund_cents`` 时触发告警。
+    """
+    # Group flows per (unordered pair, currency): amounts in different
+    # currencies are never summed.  The threshold is CNY cents, so it only
+    # measures CNY flows; unknown currency stays unknown and is not audited.
+    funds: dict[tuple[tuple[str, str], str | None], list[_Edge]] = defaultdict(list)
     basis_pairs: set[tuple[str, str]] = set()
     for edge in edges:
         if edge.from_id == edge.to_id:
             continue
         pair = _pair(edge.from_id, edge.to_id)
         if edge.kind in PERFORMANCE_KINDS:
-            funds[pair].append(edge)
+            funds[(pair, edge.currency)].append(edge)
         elif edge.kind in BASIS_KINDS:
             basis_pairs.add(pair)
 
     findings: list[dict[str, Any]] = []
-    for pair in sorted(funds):
+    for pair, currency in sorted(funds, key=lambda key: (key[0], key[1] or "")):
         if pair in basis_pairs:
             continue
-        flow = funds[pair]
+        if currency != LARGE_FUND_CURRENCY:
+            continue
+        flow = funds[(pair, currency)]
         total = sum(edge.amount_cents for edge in flow)
         if total < large_fund_cents:
             continue
@@ -224,6 +253,7 @@ def _fund_without_basis(
 def _contract_without_performance(
     edges: Sequence[_Edge], names: Mapping[str, str]
 ) -> list[dict[str, Any]]:
+    """检出存在合同或债权债务关系但双方之间毫无资金流向记录的关系边。"""
     funded_pairs = {
         _pair(edge.from_id, edge.to_id)
         for edge in edges
@@ -241,7 +271,8 @@ def _contract_without_performance(
         if label is None or _pair(edge.from_id, edge.to_id) in funded_pairs:
             continue
         amount = (
-            f"，涉及金额 {_yuan(edge.amount_cents)}" if edge.amount_cents else ""
+            f"，涉及金额 {_money(edge.amount_cents, edge.currency)}"
+            if edge.amount_cents else ""
         )
         findings.append(
             _finding(
@@ -261,6 +292,7 @@ def _contract_without_performance(
 def _guarantee_without_source(
     edges: Sequence[_Edge], names: Mapping[str, str]
 ) -> list[dict[str, Any]]:
+    """检出未绑定任何书面/证据出处的担保关系边。"""
     findings: list[dict[str, Any]] = []
     candidates = [edge for edge in edges if edge.kind == GUARANTEE_KIND]
     for edge in sorted(candidates, key=lambda item: item.relation_id):
@@ -283,6 +315,7 @@ def _guarantee_without_source(
 def _isolated_entity(
     names: Mapping[str, str], kinds: Mapping[str, str], edges: Sequence[_Edge]
 ) -> list[dict[str, Any]]:
+    """检出在当前有效边集合中度数为 0 的孤立主体。"""
     degree: dict[str, int] = defaultdict(int)
     for edge in edges:
         degree[edge.from_id] += 1
@@ -315,18 +348,10 @@ def audit_graph_topology(
     *,
     large_fund_cents: int = 10_000_000,
 ) -> list[dict[str, Any]]:
-    """Return deterministic structural-hole findings for one case graph.
+    """对单张关系图执行确定性结构洞审计，返回结构化缺口列表。
 
-    ``entities`` items carry ``id``/``entity_id``, ``name``, ``kind`` and an
-    optional ``removed_at``.  ``relations`` items carry ``id``/``relation_id``,
-    ``from_id``/``from_entity_id``, ``to_id``/``to_entity_id``,
-    ``kind``/``relation_type``, ``credibility``, ``amount_cents`` (``int`` or
-    ``None``) and ``source_count`` (``int``, default 0; a ``sources`` sequence
-    is accepted as a fallback).  Edges with ``credibility == "ruled_out"`` or
-    ``removed_at`` set are skipped.
-
-    ``large_fund_cents`` is the inclusive threshold for ``fund_without_basis``:
-    a pair whose fund flows sum to exactly the threshold is reported.
+    兼容主体 ``id/entity_id`` 与关系多种字段命名；自动跳过已软删除行及 ``ruled_out`` 边。
+    ``large_fund_cents`` 为大额人民币资金往来告警阈值（含边界，单位分），非 CNY 或未知币种不参与换算。
     """
     names, kinds = _load_entities(entities)
     edges = _load_edges(relations, set(names))

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Legal Workbench API contract",
-    "version": "0.1.0"
+    "version": "0.1.1"
   },
   "paths": {
     "/api/v1/cases": {
@@ -20731,6 +20731,256 @@
         }
       }
     },
+    "/api/v1/cases/{case_id}/evidence-matrix/proposals/{proposal_id}/accept": {
+      "post": {
+        "operationId": "accept_matrix_proposal",
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "proposal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvidenceMatrixOutput"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MatrixProposalIdInput"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cases/{case_id}/evidence-matrix/proposals/{proposal_id}/reject": {
+      "post": {
+        "operationId": "reject_matrix_proposal",
+        "parameters": [
+          {
+            "name": "case_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "proposal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvidenceMatrixOutput"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Structured error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MatrixProposalIdInput"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/cases/{case_id}/claims/exposure": {
       "get": {
         "operationId": "get_claim_exposure",
@@ -21804,6 +22054,42 @@
               ],
               "default": null,
               "title": "Analysis Id"
+            }
+          },
+          {
+            "name": "analysis_version_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Analysis Version Id"
+            }
+          },
+          {
+            "name": "document_sha256",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[0-9a-f]{64}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Document Sha256"
             }
           }
         ],
@@ -23801,6 +24087,19 @@
             "default": null,
             "title": "Page"
           },
+          "frame": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Frame"
+          },
           "kind": {
             "enum": [
               "transcription",
@@ -24968,6 +25267,17 @@
           },
           "preflight": {
             "$ref": "#/components/schemas/ChartPreflight"
+          },
+          "fund_flow": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FundFlowAnalysisOutput-Input"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -24993,6 +25303,17 @@
           },
           "preflight": {
             "$ref": "#/components/schemas/ChartPreflight"
+          },
+          "fund_flow": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FundFlowAnalysisOutput-Output"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -25075,6 +25396,17 @@
             },
             "title": "Waivers",
             "type": "array"
+          },
+          "fund_flow": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FundFlowAnalysisOutput-Input"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -25112,6 +25444,17 @@
             },
             "title": "Waivers",
             "type": "array"
+          },
+          "fund_flow": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FundFlowAnalysisOutput-Output"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -25121,6 +25464,48 @@
           "waivers"
         ],
         "title": "ChartCitationTable",
+        "type": "object"
+      },
+      "ChartGraphScope": {
+        "additionalProperties": false,
+        "description": "Optional server-side projection scope for external graph exports.\n\nThe client never decides which rows are cited: it only states which layer\nrelation kinds are visible in ``hide`` mode (or which fund-flow currency is\nbeing exported).  The server applies that predicate to the live confirmed\ngraph or the selected frozen snapshot, so preflight, citation rows and the\nSVG/PNG projection all describe the same edge set.",
+        "properties": {
+          "relation_kinds": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Relation Kinds"
+          },
+          "include_disputed": {
+            "default": false,
+            "title": "Include Disputed",
+            "type": "boolean"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Currency"
+          }
+        },
+        "title": "ChartGraphScope",
         "type": "object"
       },
       "ChartIssue": {
@@ -25347,6 +25732,17 @@
             "maxItems": 500,
             "title": "Excluded Suspected",
             "type": "array"
+          },
+          "graph_scope": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChartGraphScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -25706,6 +26102,17 @@
             "maxItems": 500,
             "title": "Excluded Suspected",
             "type": "array"
+          },
+          "graph_scope": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChartGraphScope"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "format": {
             "default": "json",
@@ -27686,6 +28093,22 @@
             ],
             "title": "File Version Id"
           },
+          "file_version_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "original",
+                  "working"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "File Version Kind"
+          },
           "read_scope": {
             "enum": [
               "full",
@@ -27869,6 +28292,19 @@
             "default": null,
             "title": "Page"
           },
+          "frame": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Frame"
+          },
           "kind": {
             "enum": [
               "transcription",
@@ -28048,6 +28484,8 @@
           "amount_cents": {
             "anyOf": [
               {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
                 "type": "integer"
               },
               {
@@ -28174,6 +28612,32 @@
             ],
             "default": null,
             "title": "Analysis Id"
+          },
+          "analysis_version_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Analysis Version Id"
+          },
+          "document_text": {
+            "anyOf": [
+              {
+                "maxLength": 200000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Document Text"
           },
           "anchor_text": {
             "maxLength": 500,
@@ -28707,6 +29171,24 @@
             "default": false,
             "title": "Completed",
             "type": "boolean"
+          },
+          "node_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Node Id"
+          },
+          "hidden": {
+            "default": false,
+            "title": "Hidden",
+            "type": "boolean"
           }
         },
         "required": [
@@ -29070,6 +29552,31 @@
               }
             ],
             "title": "Analysis Id"
+          },
+          "analysis_version_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Analysis Version Id"
+          },
+          "document_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Document Sha256"
           },
           "anchor_text": {
             "title": "Anchor Text",
@@ -30409,6 +30916,19 @@
             },
             "title": "Rebutted Proposition Ids",
             "type": "array"
+          },
+          "pending_proposals": {
+            "items": {
+              "$ref": "#/components/schemas/MatrixProposalOut"
+            },
+            "title": "Pending Proposals",
+            "type": "array"
+          },
+          "pending_count": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Pending Count",
+            "type": "integer"
           }
         },
         "required": [
@@ -31528,6 +32048,11 @@
             "title": "Version Id",
             "type": "string"
           },
+          "revision": {
+            "minimum": 0,
+            "title": "Revision",
+            "type": "integer"
+          },
           "title": {
             "title": "Title",
             "type": "string"
@@ -31554,6 +32079,7 @@
         "required": [
           "analysis_id",
           "version_id",
+          "revision",
           "title",
           "content",
           "statement_kind",
@@ -33545,6 +34071,20 @@
             ],
             "default": null,
             "title": "Before Node Id"
+          },
+          "request_key": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Request Key"
           }
         },
         "required": [
@@ -34591,6 +35131,32 @@
             ],
             "default": null,
             "title": "Analysis Id"
+          },
+          "analysis_version_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Analysis Version Id"
+          },
+          "document_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Document Sha256"
           }
         },
         "required": [
@@ -34940,6 +35506,169 @@
           "revision"
         ],
         "title": "MatrixCellOut",
+        "type": "object"
+      },
+      "MatrixProposalIdInput": {
+        "additionalProperties": false,
+        "properties": {
+          "case_id": {
+            "format": "uuid",
+            "title": "Case Id",
+            "type": "string"
+          },
+          "proposal_id": {
+            "format": "uuid",
+            "title": "Proposal Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "case_id",
+          "proposal_id"
+        ],
+        "title": "MatrixProposalIdInput",
+        "type": "object"
+      },
+      "MatrixProposalOut": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "case_id": {
+            "format": "uuid",
+            "title": "Case Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "proposition",
+              "cell"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "accepted",
+              "rejected"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "payload": {
+            "additionalProperties": true,
+            "title": "Payload",
+            "type": "object"
+          },
+          "target_proposition_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Proposition Id"
+          },
+          "target_cell_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Cell Id"
+          },
+          "expected_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Revision"
+          },
+          "target_snapshot": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Snapshot"
+          },
+          "actor": {
+            "enum": [
+              "human",
+              "agent"
+            ],
+            "title": "Actor",
+            "type": "string"
+          },
+          "entry": {
+            "title": "Entry",
+            "type": "string"
+          },
+          "reviewed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewed At"
+          },
+          "reviewed_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewed By"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "case_id",
+          "kind",
+          "status",
+          "payload",
+          "target_proposition_id",
+          "target_cell_id",
+          "expected_revision",
+          "target_snapshot",
+          "actor",
+          "entry",
+          "reviewed_at",
+          "reviewed_by",
+          "created_at"
+        ],
+        "title": "MatrixProposalOut",
         "type": "object"
       },
       "MatrixPropositionOut": {
@@ -37923,6 +38652,7 @@
           },
           "litigation_cost_cents": {
             "default": 0,
+            "maximum": 9007199254740991,
             "minimum": 0,
             "title": "Litigation Cost Cents",
             "type": "integer"
@@ -37939,6 +38669,32 @@
             ],
             "default": null,
             "title": "Note"
+          },
+          "scenario_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Scenario Id"
+          },
+          "expected_revision": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Revision"
           }
         },
         "required": [
@@ -38009,6 +38765,7 @@
             "type": "string"
           },
           "hourly_rate_cents": {
+            "maximum": 9007199254740991,
             "minimum": 0,
             "title": "Hourly Rate Cents",
             "type": "integer"
@@ -38053,6 +38810,19 @@
             ],
             "default": null,
             "title": "Analysis Id"
+          },
+          "analysis_version_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Analysis Version Id"
           },
           "document_text": {
             "anyOf": [
@@ -40847,6 +41617,8 @@
           "amount_cents": {
             "anyOf": [
               {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
                 "type": "integer"
               },
               {

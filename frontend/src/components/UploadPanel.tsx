@@ -1,6 +1,6 @@
 /** Batch upload from the browser: real relative paths, per-file outcome, retry. */
-import { useEffect, useId, useRef, useState } from 'react';
-import { describeError } from '../api/client';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { ApiError, describeError } from '../api/client';
 import { materialsApi } from '../api/endpoints';
 import type { IntakeItem, JobStatusOutput } from '../api/endpoints';
 import { Button, Field, StatusText, inputStyle } from '../ui/primitives';
@@ -12,32 +12,35 @@ const MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024;
 const TRACK_KEY = (caseId: string) => `lwb.intake.${caseId}`;
 const ITEM_PAGE = 200;
 
-function remember(caseId: string, intakeId: string, jobId: string) {
-  try {
-    window.sessionStorage.setItem(TRACK_KEY(caseId), JSON.stringify({ intakeId, jobId }));
-  } catch {
-    // A blocked storage API must not break uploading.
-  }
-}
+type Batch = { intakeId: string; jobId: string };
 
-function forget(caseId: string) {
-  try {
-    window.sessionStorage.removeItem(TRACK_KEY(caseId));
-  } catch {
-    // ignored
-  }
-}
-
-function recall(caseId: string): { intakeId: string; jobId: string } | null {
+function recall(caseId: string): Batch[] {
   try {
     const raw = window.sessionStorage.getItem(TRACK_KEY(caseId));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as { intakeId?: string; jobId?: string };
-    return parsed.intakeId && parsed.jobId
-      ? { intakeId: parsed.intakeId, jobId: parsed.jobId } : null;
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    const entries: unknown[] = Array.isArray(parsed) ? parsed : [parsed];
+    return entries.filter((value): value is Batch => {
+      if (typeof value !== 'object' || value === null) return false;
+      const batch = value as Partial<Batch>;
+      return typeof batch.intakeId === 'string' && typeof batch.jobId === 'string';
+    });
   } catch {
-    return null;
+    return [];
   }
+}
+
+function remember(caseId: string, batches: Batch[]) {
+  try {
+    if (batches.length) window.sessionStorage.setItem(TRACK_KEY(caseId), JSON.stringify(batches));
+    else window.sessionStorage.removeItem(TRACK_KEY(caseId));
+  } catch {
+    // Tracking continues for this page if browser storage is blocked.
+  }
+}
+
+function forgetBatch(caseId: string, jobId: string) {
+  remember(caseId, recall(caseId).filter((batch) => batch.jobId !== jobId));
 }
 
 export interface UploadOutcome {
@@ -56,54 +59,114 @@ const STATUS_TEXT: Record<IntakeItem['status'], string> = {
   skipped: '已跳过',
 };
 
-export function UploadPanel({ caseId, onUploaded }: {
+export function UploadPanel({ caseId, onUploaded, visible = true }: {
   caseId: string;
+  visible?: boolean;
   onUploaded: (outcome: UploadOutcome) => void;
 }) {
   const [files, setFiles] = useState<File[]>([]);
   const sourceId = useId();
   const [label, setLabel] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [readError, setReadError] = useState<string | null>(null);
+  const [requestError, setRequestError] = useState<string | null>(null);
+  const error = requestError || readError;
   const [items, setItems] = useState<IntakeItem[] | null>(null);
   const [job, setJob] = useState<JobStatusOutput | null>(null);
-  const [intakeId, setIntakeId] = useState<string | null>(null);
-  const [jobId, setJobId] = useState<string | null>(null);
+  const active = useRef<Batch | null>(null);
+  const trackers = useRef(new Map<string, AbortController>());
+  const notified = useRef(new Set<string>());
+  const mounted = useRef(false);
+  const notifyUploaded = useRef(onUploaded);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const requestKey = useRef<string>(crypto.randomUUID());
 
-  // Resume tracking after a reload: the job is still running server-side.
-  useEffect(() => {
-    const saved = recall(caseId);
-    if (!saved) return;
-    setIntakeId(saved.intakeId);
-    setJobId(saved.jobId);
-    void refresh(saved.intakeId, saved.jobId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { notifyUploaded.current = onUploaded; }, [onUploaded]);
+
+  const watch = useCallback((batch: Batch) => {
+    const running = trackers.current;
+    running.get(batch.jobId)?.abort();
+    const controller = new AbortController();
+    const { signal } = controller;
+    running.set(batch.jobId, controller);
+    let timer: number | undefined;
+    signal.addEventListener('abort', () => window.clearTimeout(timer), { once: true });
+
+    async function read() {
+      try {
+        const status = await materialsApi.job(caseId, batch.jobId, signal);
+        const all: IntakeItem[] = [];
+        for (let offset = 0; !signal.aborted; offset += ITEM_PAGE) {
+          const page = await materialsApi.intakeItems(caseId, batch.intakeId, offset, ITEM_PAGE, signal);
+          all.push(...page.items);
+          if (page.items.length < ITEM_PAGE) break;
+        }
+        if (signal.aborted) return;
+        if (active.current === batch) {
+          setItems(all);
+          setJob(status);
+          setReadError(null);
+        }
+        if (status.status === 'succeeded' || status.status === 'partial' || status.status === 'failed') {
+          running.delete(batch.jobId);
+          if (active.current !== batch) forgetBatch(caseId, batch.jobId);
+          if (!notified.current.has(batch.jobId)) {
+            notified.current.add(batch.jobId);
+            notifyUploaded.current({
+              ...batch,
+              succeeded: all.filter((item) => item.status === 'ready').length,
+              failed: all.filter((item) => item.status === 'failed').length,
+            });
+          }
+          return;
+        }
+      } catch (cause) {
+        if (signal.aborted) return;
+        if (active.current === batch) setReadError(describeError(cause));
+        if (cause instanceof ApiError && ['not_found', 'case_mismatch'].includes(cause.code)) {
+          running.delete(batch.jobId);
+          forgetBatch(caseId, batch.jobId);
+          if (active.current === batch) {
+            active.current = null;
+            setJob(null);
+            setItems(null);
+          }
+          return;
+        }
+      }
+      if (!signal.aborted) timer = window.setTimeout(() => void read(), 1500);
+    }
+
+    void read();
   }, [caseId]);
-  // onUploaded must fire once per batch *when the job reaches a terminal state*,
-  // not when the upload POST returns: at that moment the worker has not created
-  // any material yet, so the parent's reload would render an empty list and the
-  // user would read "upload failed" while the files were fine.
-  const notifiedJob = useRef<string | null>(null);
+
+  useEffect(() => {
+    mounted.current = true;
+    const running = trackers.current;
+    const saved = recall(caseId);
+    active.current = saved.at(-1) ?? null;
+    saved.forEach(watch);
+    return () => {
+      mounted.current = false;
+      running.forEach((controller) => controller.abort());
+      running.clear();
+    };
+  }, [caseId, watch]);
 
   const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
   const overLimit = totalBytes > MAX_UPLOAD_BYTES;
 
   function addFiles(list: FileList | null) {
     if (!list) return;
-    // A new selection is a new batch: a fresh request key is what distinguishes it.
     requestKey.current = crypto.randomUUID();
     setFiles(Array.from(list));
-    setItems(null);
-    setJob(null);
-    setError(null);
+    setRequestError(null);
   }
 
   async function upload() {
     if (files.length === 0 || overLimit) return;
     setBusy(true);
-    setError(null);
+    setRequestError(null);
     try {
       const form = new FormData();
       form.set('source_label', label.trim() || '浏览器上传');
@@ -114,75 +177,48 @@ export function UploadPanel({ caseId, onUploaded }: {
         form.append('files', file, relative);
       }
       const created = await materialsApi.upload(caseId, form);
-      setIntakeId(created.intake_id);
-      setJobId(created.job_id);
-      remember(caseId, created.intake_id, created.job_id);
-      notifiedJob.current = null;
-      await refresh(created.intake_id, created.job_id);
+      const batch = { intakeId: created.intake_id, jobId: created.job_id };
+      const pending = recall(caseId).filter((item) =>
+        item.jobId !== batch.jobId && !notified.current.has(item.jobId));
+      remember(caseId, [...pending, batch]);
+      if (!mounted.current) return;
+      active.current = batch;
+      setReadError(null);
+      notified.current.delete(batch.jobId);
+      setItems(null);
+      setJob(null);
+      watch(batch);
     } catch (cause) {
-      setError(describeError(cause));
+      if (mounted.current) setRequestError(describeError(cause));
     } finally {
-      setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   }
 
-  async function refresh(nextIntake = intakeId, nextJob = jobId) {
-    if (!nextIntake || !nextJob) return;
-    try {
-      const status = await materialsApi.job(caseId, nextJob);
-      // Counts must cover the whole batch.  Reading one page of 200 made a
-      // 500-file import report "就绪 200" and hide every later failure.
-      const all: IntakeItem[] = [];
-      for (let offset = 0; ; offset += ITEM_PAGE) {
-        const page = await materialsApi.intakeItems(caseId, nextIntake, offset, ITEM_PAGE);
-        all.push(...page.items);
-        if (page.items.length < ITEM_PAGE) break;
-      }
-      setItems(all);
-      setJob(status);
-      const done = status.status === 'succeeded' || status.status === 'partial'
-        || status.status === 'failed';
-      if (done && notifiedJob.current !== nextJob) {
-        notifiedJob.current = nextJob;
-        onUploaded({
-          intakeId: nextIntake,
-          jobId: nextJob,
-          succeeded: all.filter((item) => item.status === 'ready').length,
-          failed: all.filter((item) => item.status === 'failed').length,
-        });
-      }
-    } catch (cause) {
-      setError(describeError(cause));
-    }
+  function refresh() {
+    if (active.current) watch(active.current);
   }
-
-  // Poll while the job runs.  Without this the panel showed "已完成（3/3）· 就绪 3"
-  // next to an empty material list until the user reloaded the page by hand.
-  useEffect(() => {
-    if (!intakeId || !jobId) return;
-    if (job && (job.status === 'succeeded' || job.status === 'partial'
-                || job.status === 'failed')) return;
-    const timer = window.setTimeout(() => void refresh(intakeId, jobId), 1500);
-    return () => window.clearTimeout(timer);
-  }, [intakeId, jobId, job]);
 
   async function retry() {
-    if (!jobId) return;
+    const batch = active.current;
+    if (!batch || busy) return;
     setBusy(true);
+    setRequestError(null);
     try {
-      await materialsApi.retry(caseId, jobId);
-      // Retry keeps the same job id, so the "already notified" marker has to be
-      // cleared and polling restarted: otherwise a successful retry never told
-      // the material list to reload.
-      notifiedJob.current = null;
+      await materialsApi.retry(caseId, batch.jobId);
+      if (!mounted.current || active.current !== batch) return;
+      notified.current.delete(batch.jobId);
       setJob(null);
-      await refresh();
+      setItems(null);
+      watch(batch);
     } catch (cause) {
-      setError(describeError(cause));
+      if (mounted.current && active.current === batch) setRequestError(describeError(cause));
     } finally {
-      setBusy(false);
+      if (mounted.current && active.current === batch) setBusy(false);
     }
   }
+
+  if (!visible) return null;
 
   const ready = items?.filter((item) => item.status === 'ready').length ?? 0;
   const failed = items?.filter((item) => item.status === 'failed').length ?? 0;
@@ -220,7 +256,9 @@ export function UploadPanel({ caseId, onUploaded }: {
         </p>
       ) : null}
 
-      {error ? <p style={{ marginTop: spacing.sm }}><StatusText tone="error">{error}</StatusText></p> : null}
+      {error ? <p style={{ marginTop: spacing.sm }}><StatusText tone="error">{error}</StatusText>
+        {!job && active.current ? <Button variant="quiet" onClick={refresh}>刷新状态</Button> : null}
+      </p> : null}
 
       {job ? (
         <p style={{ marginTop: spacing.md, fontSize: 13 }}>
@@ -229,11 +267,11 @@ export function UploadPanel({ caseId, onUploaded }: {
           （{job.completed_units}/{job.total_units}）· 就绪 {ready} · 失败 {failed} · 跳过 {skipped}
           {failed > 0 ? (
             <span style={{ marginLeft: spacing.sm }}>
-              <Button variant="quiet" onClick={() => void retry()}>重试失败项</Button>
+              <Button variant="quiet" disabled={busy} onClick={() => void retry()}>重试失败项</Button>
             </span>
           ) : null}
           <span style={{ marginLeft: spacing.sm }}>
-            <Button variant="quiet" onClick={() => void refresh()}>刷新状态</Button>
+            <Button variant="quiet" onClick={refresh}>刷新状态</Button>
           </span>
         </p>
       ) : null}

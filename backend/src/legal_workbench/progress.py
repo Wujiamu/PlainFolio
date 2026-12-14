@@ -144,7 +144,8 @@ def _change_out(row: models.ProgressChange) -> ProgressChangeOut:
     return ProgressChangeOut(
         id=row.id, case_id=row.case_id, seq=row.seq, command=row.command,
         actor=row.actor, entry=row.entry,
-        diff=[ChangeDiffEntry(**entry) for entry in row.diff],
+        diff=[ChangeDiffEntry(**{key: value for key, value in entry.items() if key != "_request"})
+              for entry in row.diff],
         review_state=row.review_state, reviewed_at=row.reviewed_at,
         reverted_by=row.reverted_by, created_at=row.created_at,
     )
@@ -317,8 +318,11 @@ def _insert_position(session: Session, case_id: uuid.UUID, parent_id: uuid.UUID 
 
 
 def _record_change(session: Session, case_id: uuid.UUID, command: str, actor: str,
-                   entry: str, diff: list[dict[str, Any]]) -> models.ProgressChange:
+                   entry: str, diff: list[dict[str, Any]], *,
+                   request: dict[str, Any] | None = None) -> models.ProgressChange:
     seq = _bump_seq(session, case_id)
+    if request is not None:
+        diff = [{**diff[0], "_request": request}, *diff[1:]]
     row = models.ProgressChange(
         id=uuid.uuid4(), case_id=case_id, seq=seq, command=command, actor=actor,
         entry=entry, diff=diff,
@@ -387,39 +391,170 @@ def _finish(session: Session, case_id: uuid.UUID,
 
 # --- commands ---------------------------------------------------------------
 
-def _sync_node_to_case_deadlines(session: Session, case_id: uuid.UUID, row: models.ProgressNode) -> None:
-    """When ``sync_deadline`` is requested, mirror a node's target date into ``cases.deadlines``."""
-    target_dt = row.date_end or row.date_start
-    if target_dt is None:
-        return
-    case_row = session.get(models.Case, case_id)
-    if case_row is None:
-        return
-    due_str = target_dt.astimezone(timezone(timedelta(hours=8))).date().isoformat()
-    entry = {
+def _due_str(value: datetime) -> str:
+    return value.astimezone(timezone(timedelta(hours=8))).date().isoformat()
+
+
+def _deadline_index(deadlines: list[dict[str, Any]], node_id: uuid.UUID) -> int | None:
+    target = str(node_id)
+    for idx, item in enumerate(deadlines):
+        if isinstance(item, dict) and str(item.get("node_id") or "") == target:
+            return idx
+    return None
+
+
+def _deadline_entry(row: models.ProgressNode, due_str: str) -> dict[str, Any]:
+    return {
         "title": row.title,
         "due": due_str,
         "kind": "external" if row.kind == "stage" else "internal",
         "completed": row.state == "completed",
+        # 稳定关联：自动条目只按节点 ID 定位，同名手工期限不受影响。
+        "node_id": str(row.id),
+        "hidden": False,
     }
-    deadlines = [dict(item) for item in (case_row.deadlines or []) if isinstance(item, dict)]
-    replaced = False
-    for idx, existing in enumerate(deadlines):
-        if existing.get("title") == row.title:
-            deadlines[idx] = entry
-            replaced = True
-            break
-    if not replaced:
-        deadlines.append(entry)
+
+
+def _write_case_deadlines(session: Session, case_row: models.Case,
+                          deadlines: list[dict[str, Any]]) -> None:
+    """Persist the mirror only when it actually changed (avoid needless CAS churn)."""
+    if deadlines == list(case_row.deadlines or []):
+        return
     case_row.deadlines = deadlines
     case_row.revision += 1
     session.flush()
 
 
+def _sync_node_to_case_deadlines(session: Session, case_id: uuid.UUID,
+                                 row: models.ProgressNode, *,
+                                 allow_create: bool) -> None:
+    """Mirror one node's target date into ``cases.deadlines`` by stable node ID.
+
+    自动条目带 ``node_id``，手工期限与升级前未标来源的旧条目都没有该字段，
+    因此互不覆盖（不再按标题匹配）。节点删除或清空日期时条目转为
+    ``hidden`` 而不是被删除：关联保留，恢复/撤回可原样还原。Agent 写入
+    不经过这里，未确认的修改不会改动人工期限。
+    """
+    case_row = session.get(models.Case, case_id)
+    if case_row is None or case_row.id != row.case_id:
+        return
+    deadlines = [dict(item) for item in (case_row.deadlines or []) if isinstance(item, dict)]
+    idx = _deadline_index(deadlines, row.id)
+    target_dt = row.date_end or row.date_start
+    if idx is None:
+        if not allow_create or row.removed_at is not None or target_dt is None:
+            return
+        deadlines.append(_deadline_entry(row, _due_str(target_dt)))
+    elif row.removed_at is None and target_dt is not None:
+        deadlines[idx] = _deadline_entry(row, _due_str(target_dt))
+    else:
+        deadlines[idx] = {**deadlines[idx], "hidden": True}
+    _write_case_deadlines(session, case_row, deadlines)
+
+
+def _sync_changed_nodes(session: Session, case_id: uuid.UUID,
+                        diff: list[dict[str, Any]], *, allow_create: bool = False) -> None:
+    """Re-mirror nodes touched by a confirmed/reverted change.
+
+    ``allow_create`` is only passed by human confirmation, so a pending Agent
+    change never writes a formal deadline by itself.
+    """
+    seen: set[uuid.UUID] = set()
+    for item in diff:
+        if not _affects_deadline(item):
+            continue
+        try:
+            node_id = uuid.UUID(str(item["id"]))
+        except (KeyError, ValueError):
+            continue
+        if node_id in seen:
+            continue
+        seen.add(node_id)
+        row = session.get(models.ProgressNode, node_id)
+        if row is not None and row.case_id == case_id:
+            _sync_node_to_case_deadlines(session, case_id, row, allow_create=allow_create)
+
+
+def _deadline_fields(snapshot: dict[str, Any] | None) -> tuple:
+    snapshot = snapshot or {}
+    return (snapshot.get("title"), snapshot.get("kind"), snapshot.get("state") == "completed",
+            snapshot.get("date_end") or snapshot.get("date_start"), bool(snapshot.get("removed_at")))
+
+
+def _affects_deadline(item: dict[str, Any]) -> bool:
+    if item.get("target") != "node":
+        return False
+    before = _deadline_fields(item.get("before"))
+    after = _deadline_fields(item.get("after"))
+    return (before[3] is not None or after[3] is not None) and before != after
+
+
+def _sync_accepted_deadlines(session: Session, case_id: uuid.UUID,
+                             changes: list[models.ProgressChange]) -> None:
+    snapshots = {}
+    for change in sorted(changes, key=lambda row: row.seq):
+        for item in change.diff:
+            if _affects_deadline(item):
+                snapshots[str(item["id"])] = item.get("after")
+    if not snapshots:
+        return
+    remaining = session.execute(select(models.ProgressChange).where(
+        models.ProgressChange.case_id == case_id, models.ProgressChange.review_state == "pending",
+        models.ProgressChange.id.not_in([change.id for change in changes]),
+    )).scalars().all()
+    blocked = {str(item["id"]) for change in remaining for item in change.diff if _affects_deadline(item)}
+    for node_id, approved in snapshots.items():
+        row = session.get(models.ProgressNode, uuid.UUID(node_id))
+        if (node_id in blocked or row is None or row.case_id != case_id
+                or _deadline_fields(_node_dict(row)) != _deadline_fields(approved)):
+            raise _err(ErrorCode.CONFLICT, "该节点另有期限相关变更，请刷新后一起核对",
+                       node_id=node_id)
+    for node_id in snapshots:
+        row = session.get(models.ProgressNode, uuid.UUID(node_id))
+        _sync_node_to_case_deadlines(session, case_id, row, allow_create=True)
+
+
+def _progress_request(payload, actor: str) -> dict[str, Any] | None:
+    key = payload.request_key
+    if not key:
+        if actor == "agent":
+            raise _err(ErrorCode.INVALID_INPUT, "Agent 写入必须带 request_key")
+        return None
+    fields = payload.model_dump(mode="json", exclude={"case_id", "request_key"})
+    if "title" in fields:
+        fields["title"] = fields["title"].strip()
+    return {"key": key, "fields": fields}
+
+
+def _replay_progress(session, case_id, request, command, actor):
+    if request is None:
+        return None
+    change = session.execute(select(models.ProgressChange).where(
+        models.ProgressChange.case_id == case_id,
+        models.ProgressChange.diff[0]["_request"]["key"].astext == request["key"],
+    )).scalar_one_or_none()
+    if change is None:
+        return None
+    if change.command != command or change.actor != actor or change.diff[0]["_request"] != request:
+        raise _err(ErrorCode.CONFLICT, "该 request_key 已用于不同的进度提交",
+                   request_key=request["key"], change_id=str(change.id))
+    if change.review_state == "reverted":
+        raise _err(ErrorCode.CONFLICT, "该 request_key 对应变更已撤回，请更换 request_key",
+                   request_key=request["key"], change_id=str(change.id))
+    if command == "add_node":
+        row = session.get(models.ProgressNode, uuid.UUID(change.diff[0]["id"]))
+        if row is None or row.removed_at is not None:
+            raise _err(ErrorCode.CONFLICT, "该 request_key 对应节点已删除，请更换 request_key",
+                       request_key=request["key"])
+    return _finish(session, case_id, change.id)
+
+
 def add_node(session: Session, payload: AddNodeInput, *, actor: str, entry: str) -> ProgressSnapshot:
     rules = _begin(session, payload.case_id, actor, entry, "add_node")
-    if actor == "agent" and not payload.request_key:
-        raise _err(ErrorCode.INVALID_INPUT, "Agent 新建节点必须带 request_key")
+    request = _progress_request(payload, actor)
+    replay = _replay_progress(session, payload.case_id, request, "add_node", actor)
+    if replay is not None:
+        return replay
     if payload.request_key:
         existing = session.execute(
             select(models.ProgressNode).where(
@@ -432,7 +567,31 @@ def add_node(session: Session, payload: AddNodeInput, *, actor: str, entry: str)
                     ErrorCode.CONFLICT,
                     "该 request_key 对应节点已删除，如需恢复请调用 restore_node 或更换 request_key",
                 )
-            return get_progress(session, payload.case_id)  # idempotent replay
+            original = session.execute(select(models.ProgressChange).where(
+                models.ProgressChange.case_id == payload.case_id,
+                models.ProgressChange.command == "add_node",
+                models.ProgressChange.diff[0]["id"].astext == str(existing.id),
+            )).scalar_one_or_none()
+            expected = request["fields"]
+            created = original.diff[0]["after"] if original is not None else {}
+            state = expected["state"] or progress_rules.default_state(rules, payload.kind)
+            fields = ("parent_id", "kind", "title", "note", "date_start", "date_end")
+            shifted = bool(original and any(
+                entry["target"] == "node" and entry["before"] and entry["after"]
+                and entry["before"]["position"] != entry["after"]["position"]
+                for entry in original.diff[1:]
+            ))
+            position = created.get("position")
+            position_matches = payload.position is None or position == payload.position or (
+                position is not None and not shifted and payload.position > position
+            )
+            if (original is None or original.actor != actor or created.get("state") != state
+                    or any(created.get(field) != expected[field] for field in fields)
+                    or not position_matches
+                    or (actor == "human" and payload.sync_deadline)):
+                raise _err(ErrorCode.CONFLICT, "该 request_key 已用于不同的进度提交",
+                           request_key=payload.request_key)
+            return _finish(session, payload.case_id, original.id)
     _validate_new_node(rules, session, payload.case_id, payload.kind, payload.title,
                        payload.state, payload.parent_id)
     # 审查 N6：记录让位同级的修改前状态，撤回新建时整体还原（与 move/fragment 同口径）。
@@ -463,9 +622,11 @@ def add_node(session: Session, payload: AddNodeInput, *, actor: str, entry: str)
                          "after_rev": sibling.revision})
     session.flush()
     _enforce_single_active_stage(session, payload.case_id, row, actor, diff)
-    if payload.sync_deadline:
-        _sync_node_to_case_deadlines(session, payload.case_id, row)
-    change = _record_change(session, payload.case_id, "add_node", actor, entry, diff)
+    if actor == "human":
+        if payload.sync_deadline:
+            _sync_node_to_case_deadlines(session, payload.case_id, row, allow_create=True)
+        _sync_changed_nodes(session, payload.case_id, diff)
+    change = _record_change(session, payload.case_id, "add_node", actor, entry, diff, request=request)
     _audit(session, "add_node", payload.case_id, row.id)
     return _finish(session, payload.case_id, change.id)
 
@@ -508,8 +669,12 @@ def update_node(session: Session, payload: UpdateNodeInput, *, actor: str, entry
                  "before_rev": before_rev, "after_rev": row.revision})
     # K3：普通编辑把阶段设为进行中时联动原阶段（审查 07）。
     _enforce_single_active_stage(session, payload.case_id, row, actor, diff)
-    if changes.sync_deadline:
-        _sync_node_to_case_deadlines(session, payload.case_id, row)
+    if actor == "human":
+        if changes.sync_deadline:
+            _sync_node_to_case_deadlines(session, payload.case_id, row, allow_create=True)
+        elif "date_start" in provided or "date_end" in provided or "title" in provided:
+            _sync_node_to_case_deadlines(session, payload.case_id, row, allow_create=False)
+        _sync_changed_nodes(session, payload.case_id, diff)
     change = _record_change(session, payload.case_id, "update_node", actor, entry, diff)
     _audit(session, "update_node", payload.case_id, row.id)
     return _finish(session, payload.case_id, change.id)
@@ -650,6 +815,15 @@ def _check_fragment(rules: dict[str, Any], specs: list[dict[str, Any]], parent_k
 
 def insert_fragment(session: Session, payload: InsertFragmentInput, *, actor: str, entry: str) -> ProgressSnapshot:
     rules = _begin(session, payload.case_id, actor, entry, "insert_fragment")
+    request = _progress_request(payload, actor)
+    replay = _replay_progress(session, payload.case_id, request, "insert_fragment", actor)
+    if replay is not None:
+        return replay
+    if payload.request_key and session.execute(select(models.ProgressNode.id).where(
+        models.ProgressNode.case_id == payload.case_id,
+        models.ProgressNode.request_key == payload.request_key,
+    )).scalar_one_or_none() is not None:
+        raise _err(ErrorCode.CONFLICT, "该 request_key 已用于新建节点", request_key=payload.request_key)
     fragment = rules["fragments"].get(payload.fragment_key)
     if fragment is None:
         raise _err(ErrorCode.NOT_FOUND, f"未知片段：{payload.fragment_key}")
@@ -687,7 +861,8 @@ def insert_fragment(session: Session, payload: InsertFragmentInput, *, actor: st
                      "after": _node_dict(sibling), "before_rev": sib_before["revision"],
                      "after_rev": sibling.revision})
     session.flush()
-    change = _record_change(session, payload.case_id, "insert_fragment", actor, entry, diff)
+    change = _record_change(session, payload.case_id, "insert_fragment", actor, entry, diff,
+                            request=request)
     _audit(session, "insert_fragment", payload.case_id, created[0].id)
     return _finish(session, payload.case_id, change.id)
 
@@ -709,6 +884,8 @@ def remove_node(session: Session, payload: NodeRevisionInput, *, actor: str, ent
     session.flush()
     diff = {"target": "node", "id": str(row.id), "before": before, "after": _node_dict(row),
             "before_rev": before_rev, "after_rev": row.revision}
+    if actor == "human":
+        _sync_node_to_case_deadlines(session, payload.case_id, row, allow_create=False)
     change = _record_change(session, payload.case_id, "remove_node", actor, entry, [diff])
     _audit(session, "remove_node", payload.case_id, row.id)
     return _finish(session, payload.case_id, change.id)
@@ -735,6 +912,8 @@ def restore_node(session: Session, payload: NodeRevisionInput, *, actor: str, en
     diff = [{"target": "node", "id": str(row.id), "before": before, "after": _node_dict(row),
              "before_rev": before_rev, "after_rev": row.revision}]
     _enforce_single_active_stage(session, payload.case_id, row, actor, diff)
+    if actor == "human":
+        _sync_node_to_case_deadlines(session, payload.case_id, row, allow_create=False)
     change = _record_change(session, payload.case_id, "restore_node", actor, entry, diff)
     _audit(session, "restore_node", payload.case_id, row.id)
     return _finish(session, payload.case_id, change.id)
@@ -871,6 +1050,7 @@ def accept_change(session: Session, payload: ChangeIdInput, *, actor: str, entry
         raise _err(ErrorCode.NOT_FOUND, "变更记录不存在")
     if change.review_state != "pending":
         raise _err(ErrorCode.INVALID_INPUT, "该变更不处于待确认状态")
+    _sync_accepted_deadlines(session, payload.case_id, [change])
     change.review_state = "accepted"
     change.reviewed_at = _now()
     _bump_seq(session, payload.case_id)
@@ -903,6 +1083,7 @@ def accept_all(session: Session, payload: AcceptAllInput, *, actor: str, entry: 
     pending = session.execute(query).scalars().all()
     if not pending:
         raise _err(ErrorCode.INVALID_INPUT, "没有待确认的 Agent 修改")
+    _sync_accepted_deadlines(session, case_id, pending)
     timestamp = _now()
     for change in pending:
         change.review_state = "accepted"
@@ -1119,6 +1300,9 @@ def revert_change(session: Session, payload: ChangeIdInput, *, actor: str, entry
                              "after": _node_dict(sibling), "before_rev": sib_rev,
                              "after_rev": sibling.revision})
     session.flush()
+    # 撤回后按还原结果重算受影响节点的自动期限（只更新已有关联，不新建）。
+    if change.review_state != "pending":
+        _sync_changed_nodes(session, payload.case_id, reverse_diff)
     change.review_state = "reverted"
     change.reviewed_at = timestamp
     revert_record = _record_change(session, payload.case_id, "revert_change", actor, entry, reverse_diff)

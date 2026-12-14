@@ -28,6 +28,20 @@ export function allGraphLayers(): Set<GraphLayerKey> {
   return new Set(GRAPH_LAYER_OPTIONS.map((item) => item.key));
 }
 
+/** 关系类型到图层的显式分组；新增类型未登记时默认保持可见，避免被误隐藏。 */
+const RELATION_KIND_LAYER: Record<string, GraphLayerKey | undefined> = {
+  equity_control: 'equity_control',
+  contract: 'contract',
+  debt: 'contract',
+  guarantee: 'contract',
+  fund_flow: 'fund_flow',
+  affiliate: 'affiliate_bridge',
+  agency: 'affiliate_bridge',
+  other: 'affiliate_bridge',
+  office_rep: 'affiliate_bridge',
+  kinship: 'affiliate_bridge',
+};
+
 export function edgeLayerMatches(
   edge: { kind: string; credibility: string },
   activeLayers: ReadonlySet<GraphLayerKey>,
@@ -35,15 +49,10 @@ export function edgeLayerMatches(
   if (activeLayers.has('disputed') && (edge.credibility === 'suspected' || edge.credibility === 'disputed')) {
     return true;
   }
-  if (activeLayers.has('equity_control') && edge.kind === 'equity_control') return true;
-  if (activeLayers.has('contract') && (edge.kind === 'contract' || edge.kind === 'debt' || edge.kind === 'guarantee')) {
-    return true;
-  }
-  if (activeLayers.has('fund_flow') && edge.kind === 'fund_flow') return true;
-  if (activeLayers.has('affiliate_bridge') && (edge.kind === 'affiliate' || edge.kind === 'agency' || edge.kind === 'other')) {
-    return true;
-  }
-  return false;
+  const layer = RELATION_KIND_LAYER[edge.kind];
+  // 未知/未来新增的关系类型不参与图层过滤，始终可见。
+  if (layer === undefined) return true;
+  return activeLayers.has(layer);
 }
 
 export function GraphLayerControl({

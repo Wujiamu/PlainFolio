@@ -8,7 +8,7 @@ import { shouldBlockFormEnter } from './ime';
 import { currencyMismatchMessage, formatCents, formatMoney, parseAmountToCents } from './money';
 import { Modal } from './Modal';
 import { SourceExcerpt } from './SourceDialog';
-import { CATEGORY_LABELS, CLAIM_CATEGORIES, CURRENCY_LABELS } from './types';
+import { CLAIM_CATEGORIES, CURRENCY_LABELS } from './types';
 import type {
   AmountCandidate, AmountCandidateSearch, ClaimCategory, ClaimCommand, ClaimCommandRunner,
   ClaimItem, ClaimSource, Currency,

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { describeError } from '../api/client';
+import { ApiError, describeError } from '../api/client';
 import { disputesApi } from '../api/endpoints';
 import type {
   DisputeNodeKind,
@@ -28,6 +28,17 @@ const STRENGTH_LABELS: Record<DisputeNodeStrength, string> = {
   medium: '中等',
   weak: '薄弱',
 };
+
+/** 移除非叶节点时服务端返回结构化 child_count，给出比通用提示更明确的原因。 */
+function describeRemoveError(cause: unknown): string {
+  if (cause instanceof ApiError && cause.code === 'invalid_input') {
+    const count = cause.details.child_count;
+    if (typeof count === 'number') {
+      return `该节点仍有 ${count} 个未移除的子节点，请先移除子节点。`;
+    }
+  }
+  return describeError(cause);
+}
 
 export function DisputeTreeView({
   caseId,
@@ -108,7 +119,7 @@ export function DisputeTreeView({
     try {
       setTree(await disputesApi.removeNode(caseId, node.id, node.revision));
     } catch (cause) {
-      setError(describeError(cause));
+      setError(describeRemoveError(cause));
     } finally {
       setBusy(false);
     }
@@ -145,6 +156,7 @@ export function DisputeTreeView({
               <strong>{node.title}</strong>
               {node.strength ? <small>（{STRENGTH_LABELS[node.strength]}）</small> : null}
               {node.is_weak ? <span className="badge-weak">薄弱要件</span> : null}
+              {node.review_state === 'rejected' ? <small className="claims-invalid">已驳回</small> : null}
               {node.review_state === 'pending' ? (
                 <>
                   <small className="muted">待确认</small>

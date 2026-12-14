@@ -55,7 +55,8 @@ function overview(overrides: Partial<CaseOverview> & { case_id: string; title: s
 const PAGE = {
   items: [overview({
     case_id: 'case-page-1', title: 'TEST-ONLY 甲案', stage: '庭审准备',
-    deadlines: [{ title: '提交证据', due: '2026-11-24', kind: 'external' as const, completed: false }],
+    deadlines: [{ title: '提交证据', due: '2026-11-24', kind: 'external' as const,
+      completed: false, node_id: null, hidden: false }],
   })],
   offset: 0, limit: 50, total: 51,
 };

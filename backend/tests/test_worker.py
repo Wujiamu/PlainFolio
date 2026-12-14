@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import dataclasses
+import threading
+import time
+import types
 import uuid
 
 import pytest
@@ -44,6 +47,92 @@ def queued_job(db, store, settings_for, import_root):
         source_label="TEST-ONLY", request_key="req-1", settings=settings_for,
     )
     return created, case_id
+
+
+class _StopWorker(Exception):
+    """Sentinel used to end a resident worker in tests."""
+
+
+def _set_maintenance(active: bool, reason: str = "test") -> None:
+    session = get_session_factory()()
+    try:
+        session.execute(
+            text("UPDATE maintenance_state SET active=:active, reason=:reason WHERE id=1"),
+            {"active": active, "reason": reason if active else None},
+        )
+        session.commit()
+    finally:
+        session.close()
+
+
+def _job_status(job_id) -> str:
+    session = get_session_factory()()
+    try:
+        return session.get(models.Job, job_id).status
+    finally:
+        session.close()
+
+
+def _job_attempt(job_id) -> int:
+    session = get_session_factory()()
+    try:
+        return session.get(models.Job, job_id).attempt
+    finally:
+        session.close()
+
+
+def _material_count(case_id) -> int:
+    session = get_session_factory()()
+    try:
+        return len(session.execute(
+            select(models.Material).where(models.Material.case_id == case_id)
+        ).scalars().all())
+    finally:
+        session.close()
+
+
+def _item_statuses(intake_id) -> list[str]:
+    session = get_session_factory()()
+    try:
+        return list(session.execute(
+            select(models.IntakeItem.status).where(models.IntakeItem.intake_id == intake_id)
+            .order_by(models.IntakeItem.relative_source)
+        ).scalars().all())
+    finally:
+        session.close()
+
+
+def _wait_for(predicate, timeout: float = 10.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
+
+
+def _start_resident_worker(monkeypatch, store, stop_event, *, fault_inject=None) -> threading.Thread:
+    """Run ``run_worker(once=False)`` in a thread that stops on ``stop_event``."""
+    thread_box: list[threading.Thread | None] = [None]
+
+    def sleep(seconds):
+        if stop_event.is_set() and threading.current_thread() is thread_box[0]:
+            raise _StopWorker
+        time.sleep(seconds)
+
+    monkeypatch.setattr(worker, "time", types.SimpleNamespace(sleep=sleep))
+
+    def run():
+        try:
+            worker.run_worker(get_engine(), store, once=False, poll_seconds=0.01,
+                              fault_inject=fault_inject)
+        except _StopWorker:
+            pass
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread_box[0] = thread
+    thread.start()
+    return thread
 
 
 def test_second_worker_exits_without_processing(db, store, queued_job):
@@ -154,3 +243,170 @@ def test_claim_next_job_marks_running(db, store, queued_job):
     claimed = worker.claim_next_job(session)
     assert claimed.id == created.job_id and claimed.status == "running" and claimed.attempt == 1
     assert worker.claim_next_job(session) is None
+
+
+def test_startup_recovery_waits_out_maintenance_before_requeueing(
+    db, store, queued_job, monkeypatch
+):
+    """Start-up recovery must not requeue a crashed job under the backup lock."""
+    created, case_id = queued_job
+    db.execute(text("UPDATE jobs SET status='running' WHERE id=:id"), {"id": created.job_id})
+    db.commit()
+    _set_maintenance(True)
+    attempted = threading.Event()
+    original = worker.recover_interrupted_jobs
+
+    def recover_spy(session):
+        attempted.set()
+        return original(session)
+
+    monkeypatch.setattr(worker, "recover_interrupted_jobs", recover_spy)
+    stop = threading.Event()
+    thread = _start_resident_worker(monkeypatch, store, stop)
+    try:
+        assert attempted.wait(5), "worker never attempted recovery"
+        time.sleep(0.3)
+        # Still running: recovery deferred rather than written under the lock.
+        assert _job_status(created.job_id) == "running"
+        assert _material_count(case_id) == 0
+        assert thread.is_alive()
+        _set_maintenance(False)
+        assert _wait_for(lambda: _job_status(created.job_id) == "succeeded")
+    finally:
+        stop.set()
+        thread.join(5)
+        _set_maintenance(False)
+    assert not thread.is_alive()
+    assert _material_count(case_id) == 2
+
+
+def test_claim_gate_keeps_resident_worker_and_resumes(
+    db, store, settings_for, import_root, monkeypatch
+):
+    """A backup that opens while the worker is about to claim must not exit it."""
+    case_id = factories.create_case(db)
+    created = imports.create_intake(
+        db, store, case_id=case_id, source_path=str(import_root),
+        source_label="TEST-ONLY", request_key="maint-claim", settings=settings_for,
+    )
+    entered = threading.Event()
+    release = threading.Event()
+    gate = {"armed": True}
+    real_claim = worker.claim_next_job
+
+    def claim_spy(session):
+        if gate["armed"]:
+            gate["armed"] = False
+            entered.set()
+            assert release.wait(5)
+        return real_claim(session)
+
+    monkeypatch.setattr(worker, "claim_next_job", claim_spy)
+    stop = threading.Event()
+    thread = _start_resident_worker(monkeypatch, store, stop)
+    try:
+        assert entered.wait(5), "worker did not reach the claim"
+        _set_maintenance(True)  # backup starts exactly at the claim boundary
+        release.set()
+        time.sleep(0.3)
+        # No business write: the job stays queued, items pending, nothing copied.
+        assert _job_status(created.job_id) == "queued"
+        assert _item_statuses(created.intake_id) == ["pending", "pending"]
+        assert _material_count(case_id) == 0
+        assert thread.is_alive()
+        _set_maintenance(False)
+        assert _wait_for(lambda: _job_status(created.job_id) == "succeeded")
+    finally:
+        stop.set()
+        thread.join(5)
+        _set_maintenance(False)
+    assert not thread.is_alive()
+    assert _material_count(case_id) == 2
+
+
+def test_claimed_job_stays_running_until_maintenance_clears(
+    db, store, settings_for, import_root, monkeypatch
+):
+    """A claimed job interrupted by a backup is requeued only after it clears."""
+    case_id = factories.create_case(db)
+    created = imports.create_intake(
+        db, store, case_id=case_id, source_path=str(import_root),
+        source_label="TEST-ONLY", request_key="maint-process", settings=settings_for,
+    )
+    interrupted = threading.Event()
+    fired = {"done": False}
+
+    def fault(stage):
+        if stage == "copying" and not fired["done"]:
+            fired["done"] = True
+            _set_maintenance(True)
+            interrupted.set()
+            raise WorkbenchError(ErrorCode.MAINTENANCE, "备份开始，暂停导入")
+
+    stop = threading.Event()
+    thread = _start_resident_worker(monkeypatch, store, stop, fault_inject=fault)
+    try:
+        assert interrupted.wait(5)
+        time.sleep(0.3)
+        # The backup lock forbids the status write, so the job is not yet
+        # requeued and no material was published.
+        assert _job_status(created.job_id) == "running"
+        assert _item_statuses(created.intake_id) == ["copying", "pending"]
+        assert _material_count(case_id) == 0
+        assert thread.is_alive()
+        _set_maintenance(False)
+        assert _wait_for(lambda: _job_status(created.job_id) == "succeeded")
+    finally:
+        stop.set()
+        thread.join(5)
+        _set_maintenance(False)
+    assert not thread.is_alive()
+    assert _job_attempt(created.job_id) >= 2
+    assert _material_count(case_id) == 2
+
+
+def test_once_worker_exits_at_maintenance_gate_without_writing(db, store, queued_job):
+    created, _ = queued_job
+    _set_maintenance(True)
+    try:
+        assert worker.run_worker(get_engine(), store, once=True) == 0
+        assert _job_status(created.job_id) == "queued"
+        assert _item_statuses(created.intake_id) == ["pending", "pending"]
+    finally:
+        _set_maintenance(False)
+    assert worker.run_worker(get_engine(), store, once=True) >= 1
+    assert _job_status(created.job_id) == "succeeded"
+
+
+def test_once_claimed_job_is_left_for_next_recovery(db, store, settings_for, import_root):
+    case_id = factories.create_case(db)
+    created = imports.create_intake(
+        db, store, case_id=case_id, source_path=str(import_root),
+        source_label="TEST-ONLY", request_key="maint-once", settings=settings_for,
+    )
+
+    def fault(stage):
+        if stage == "copying":
+            _set_maintenance(True)
+            raise WorkbenchError(ErrorCode.MAINTENANCE, "备份开始，暂停导入")
+
+    try:
+        worker.run_worker(get_engine(), store, once=True, fault_inject=fault)
+        # A bounded run cannot requeue under the lock: leave it for recovery.
+        assert _job_status(created.job_id) == "running"
+        assert _material_count(case_id) == 0
+    finally:
+        _set_maintenance(False)
+    assert worker.run_worker(get_engine(), store, once=True) >= 1
+    assert _job_status(created.job_id) == "succeeded"
+    assert _material_count(case_id) == 2
+
+
+def test_non_maintenance_error_still_propagates(db, store, queued_job, monkeypatch):
+    def boom(factory, storage, job, fault_inject=None):
+        raise WorkbenchError(ErrorCode.INTERNAL_ERROR, "boom")
+
+    monkeypatch.setattr(worker, "process_job", boom)
+    with pytest.raises(WorkbenchError) as exc:
+        worker.run_worker(get_engine(), store, once=True)
+    assert exc.value.code == ErrorCode.INTERNAL_ERROR

@@ -6,10 +6,10 @@
  * - 快照对比：按 entity_id / relation_id 比对两份载荷，标出新增、删除、状态与布局变化。
  */
 import type {
-  CanvasEdge, CanvasGroup, CanvasModel, CanvasNode, CaseEntity, CaseRelation,
-  ChangeDiffEntry, DiffTarget, EntityAlias, EvidenceBinding, EvidenceItem, EvidenceGroup,
-  GraphChange, GraphRules, GraphSnapshot, GraphSource,  RelationGraph, RelationGraphEdge,
-  RelationGraphGroup, RelationGraphNode, RelationAttrs, ResolvedLabel, SnapshotEntityNode, SnapshotGroup,
+  CanvasEdge, CanvasGroup, CanvasModel, CanvasNode,
+  ChangeDiffEntry, DiffTarget, EvidenceGroup,
+  GraphChange, GraphRules, GraphSnapshot, GraphSource, RelationGraph,
+  RelationGraphGroup, RelationAttrs, ResolvedLabel, SnapshotEntityNode, SnapshotGroup,
   SnapshotPayload, SnapshotRelationEdge, SnapshotSource,
 } from './types';
 
@@ -590,10 +590,6 @@ export function describeDiffEntry(entry: ChangeDiffEntry, ws: GraphSnapshot,
   }
 }
 
-export function evidenceItemLabel(item: EvidenceItem, ws: GraphSnapshot): string {
-  return ws.evidence_numbers[item.id] ?? (item.review_state === 'pending' ? '待确认' : '未编号');
-}
-
 export function groupTitle(ws: GraphSnapshot, groupId: string | null): string {
   if (!groupId) return '未分组';
   return ws.groups.find((group) => group.id === groupId)?.title ?? '未知分组';
@@ -603,44 +599,10 @@ export function activeEvidenceGroups(ws: GraphSnapshot): EvidenceGroup[] {
   return sortByPosition(active(ws.evidence.groups));
 }
 
-export function evidenceItemsOf(ws: GraphSnapshot, groupId: string): EvidenceItem[] {
-  return sortByPosition(active(ws.evidence.items).filter((item) => item.group_id === groupId));
-}
-
-export function evidenceBindingsOf(ws: GraphSnapshot, itemId: string): EvidenceBinding[] {
-  return active(ws.evidence.bindings).filter((binding) => binding.item_id === itemId);
-}
-
-export function entitiesById(ws: GraphSnapshot): Map<string, CaseEntity> {
-  return new Map(ws.entities.map((entity) => [entity.id, entity]));
-}
-
-export function relationsById(ws: GraphSnapshot): Map<string, CaseRelation> {
-  return new Map(ws.relations.map((relation) => [relation.id, relation]));
-}
-
-export function graphNodesOf(ws: GraphSnapshot, graphId: string): RelationGraphNode[] {
-  return ws.nodes.filter((node) => node.graph_id === graphId);
-}
-
-export function graphEdgesOf(ws: GraphSnapshot, graphId: string): RelationGraphEdge[] {
-  return ws.edges.filter((edge) => edge.graph_id === graphId);
-}
-
 export function graphsActive(ws: GraphSnapshot): RelationGraph[] {
   return sortByPosition(active(ws.graphs));
 }
 
 export function groupsOf(ws: GraphSnapshot, graphId: string): RelationGraphGroup[] {
   return active(ws.groups.filter((group) => group.graph_id === graphId));
-}
-
-export function aliasesOf(ws: GraphSnapshot, entityId: string): EntityAlias[] {
-  return active(ws.aliases.filter((alias) => alias.entity_id === entityId));
-}
-
-export function sourcesOf(ws: GraphSnapshot, target: { entity_id?: string; relation_id?: string }): GraphSource[] {
-  return active(ws.sources.filter((source) =>
-    (target.entity_id ? source.entity_id === target.entity_id : false)
-    || (target.relation_id ? source.relation_id === target.relation_id : false)));
 }

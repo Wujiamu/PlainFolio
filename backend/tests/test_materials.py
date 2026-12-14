@@ -115,6 +115,187 @@ def test_register_version_snapshots_current_bytes(db, store, built):
     assert second.parent_version_id == version_id
 
 
+def test_second_version_on_same_copy_chains_from_it(db, store, built):
+    """Sequential registrations on one copy chain; the copy's base advances."""
+    working_id, relative = materials.create_working_copy(
+        db, store, case_id=built["case_id"], file_version_id=built["file_version_id"],
+        display_name="编辑稿.txt",
+    )
+    store.managed_path(relative).write_bytes(b"first edit")
+    first_id, _ = materials.register_file_version(
+        db, store, case_id=built["case_id"], working_copy_id=working_id, expected_revision=0,
+    )
+    store.managed_path(relative).write_bytes(b"second edit")
+    second_id, _ = materials.register_file_version(
+        db, store, case_id=built["case_id"], working_copy_id=working_id, expected_revision=1,
+    )
+    first = db.get(models.FileVersion, first_id)
+    second = db.get(models.FileVersion, second_id)
+    copy = db.get(models.WorkingCopy, working_id)
+    assert first.parent_version_id == built["file_version_id"]
+    assert second.parent_version_id == first_id
+    assert copy.base_version_id == second_id
+
+
+def test_independent_copies_do_not_take_the_material_latest_as_parent(db, store, built):
+    """A/B are independent copies: B's parent is B's own base, not A's version."""
+    first_copy, first_relative = materials.create_working_copy(
+        db, store, case_id=built["case_id"], file_version_id=built["file_version_id"],
+        display_name="甲.txt",
+    )
+    second_copy, second_relative = materials.create_working_copy(
+        db, store, case_id=built["case_id"], file_version_id=built["file_version_id"],
+        display_name="乙.txt",
+    )
+    store.managed_path(first_relative).write_bytes(b"TEST-ONLY A edit")
+    store.managed_path(second_relative).write_bytes(b"TEST-ONLY B edit")
+
+    first_version, _ = materials.register_file_version(
+        db, store, case_id=built["case_id"], working_copy_id=first_copy, expected_revision=0,
+    )
+    second_version, _ = materials.register_file_version(
+        db, store, case_id=built["case_id"], working_copy_id=second_copy, expected_revision=0,
+    )
+
+    first = db.get(models.FileVersion, first_version)
+    second = db.get(models.FileVersion, second_version)
+    first_row = db.get(models.WorkingCopy, first_copy)
+    second_row = db.get(models.WorkingCopy, second_copy)
+    assert first.parent_version_id == built["file_version_id"]
+    assert second.parent_version_id == built["file_version_id"], \
+        "独立副本乙不应以甲的新版本作为父版本"
+    assert first_row.base_version_id == first_version
+    assert second_row.base_version_id == second_version
+
+
+def test_register_commit_landed_but_confirmation_lost_keeps_the_file(db, store, built, monkeypatch):
+    """A commit that landed but raised must return success and keep the bytes."""
+    from sqlalchemy.orm import Session
+
+    working_id, relative = materials.create_working_copy(
+        db, store, case_id=built["case_id"], file_version_id=built["file_version_id"],
+        display_name="提交已落库.txt",
+    )
+    store.managed_path(relative).write_bytes(b"TEST-ONLY committed edit")
+    real_commit = Session.commit
+
+    def commit_then_raise(self):
+        real_commit(self)
+        raise RuntimeError("TEST-ONLY lost commit confirmation")
+
+    monkeypatch.setattr(Session, "commit", commit_then_raise)
+    try:
+        version_id, job_id = materials.register_file_version(
+            db, store, case_id=built["case_id"], working_copy_id=working_id,
+            expected_revision=0,
+        )
+    finally:
+        monkeypatch.setattr(Session, "commit", real_commit)
+
+    db.expire_all()
+    version = db.get(models.FileVersion, version_id)
+    assert version is not None and version.kind == "working"
+    stored = db.get(models.StoredObject, version.stored_object_id)
+    assert store.managed_path(stored.relative_path).read_bytes() == b"TEST-ONLY committed edit"
+    assert db.get(models.Job, job_id) is not None
+
+
+def test_register_version_flush_failure_leaves_no_orphan_and_original_usable(
+        db, store, built, monkeypatch):
+    """A real flush failure after publishing must not leave the new file behind."""
+    from sqlalchemy.orm import Session
+
+    working_id, relative = materials.create_working_copy(
+        db, store, case_id=built["case_id"], file_version_id=built["file_version_id"],
+        display_name="flush失败.txt",
+    )
+    store.managed_path(relative).write_bytes(b"TEST-ONLY flush failure edit")
+
+    original_version = db.get(models.FileVersion, built["file_version_id"])
+    original_stored = db.get(models.StoredObject, original_version.stored_object_id)
+    original_bytes = store.managed_path(original_stored.relative_path).read_bytes()
+
+    real_flush = Session.flush
+    state = {"armed": True}
+
+    def fail_on_version_flush(self, *args, **kwargs):
+        if state["armed"]:
+            for obj in self.new:
+                if isinstance(obj, models.FileVersion):
+                    state["armed"] = False
+                    raise RuntimeError("TEST-ONLY register flush failure")
+        return real_flush(self, *args, **kwargs)
+
+    monkeypatch.setattr(Session, "flush", fail_on_version_flush)
+    try:
+        with pytest.raises(RuntimeError, match="TEST-ONLY register flush failure"):
+            materials.register_file_version(
+                db, store, case_id=built["case_id"], working_copy_id=working_id,
+                expected_revision=0,
+            )
+    finally:
+        monkeypatch.setattr(Session, "flush", real_flush)
+
+    db.expire_all()
+    assert db.get(models.WorkingCopy, working_id).revision == 0
+    assert db.execute(select(models.FileVersion)
+                      .where(models.FileVersion.kind == "working")).scalars().all() == []
+
+    # 本轮发布的新文件已被清理（失败的版本目录即使为空，也不能再有文件）。
+    versions_dir = store.root / "cases" / str(built["case_id"]) / "versions"
+    new_files = [path for path in versions_dir.rglob("*") if path.is_file()] \
+        if versions_dir.exists() else []
+    assert new_files == [], new_files
+
+    # 原版本仍然可用：对象校验通过，字节未变，版本列表仍只有原件。
+    original = db.get(models.FileVersion, built["file_version_id"])
+    assert original is not None
+    stored = db.get(models.StoredObject, original.stored_object_id)
+    assert store.verify(stored.relative_path, stored.sha256, stored.size)
+    assert store.managed_path(stored.relative_path).read_bytes() == original_bytes
+    listed = materials.list_file_versions(
+        db, case_id=built["case_id"], material_id=built["material_id"])
+    assert [item.file_version_id for item in listed] == [built["file_version_id"]]
+
+
+def test_register_commit_unknown_keeps_the_file_and_reports(db, store, built, monkeypatch):
+    """An unconfirmed commit is never treated as permission to delete the file."""
+    from sqlalchemy.orm import Session
+
+    working_id, relative = materials.create_working_copy(
+        db, store, case_id=built["case_id"], file_version_id=built["file_version_id"],
+        display_name="提交未决.txt",
+    )
+    store.managed_path(relative).write_bytes(b"TEST-ONLY undecided edit")
+    real_commit = Session.commit
+
+    def commit_never_landed(self):
+        raise RuntimeError("TEST-ONLY commit never landed")
+
+    monkeypatch.setattr(Session, "commit", commit_never_landed)
+    try:
+        with pytest.raises(WorkbenchError) as exc:
+            materials.register_file_version(
+                db, store, case_id=built["case_id"], working_copy_id=working_id,
+                expected_revision=0,
+            )
+    finally:
+        monkeypatch.setattr(Session, "commit", real_commit)
+
+    assert exc.value.code is ErrorCode.INTERNAL_ERROR
+    assert exc.value.details["committed"] == "unknown"
+
+    db.expire_all()
+    assert db.get(models.WorkingCopy, working_id).revision == 0
+    assert db.execute(select(models.FileVersion)
+                      .where(models.FileVersion.kind == "working")).scalars().all() == []
+    # 未决保留：本轮发布的版本文件仍在，不能被当成可安全删除的孤儿。
+    version_dir = store.root / "cases" / str(built["case_id"]) / "versions"
+    files = [path for path in version_dir.rglob("*") if path.is_file()]
+    assert len(files) == 1, files
+    assert files[0].read_bytes() == b"TEST-ONLY undecided edit"
+
+
 def test_cross_case_file_version_rejected(db, store, built):
     other_case = factories.create_case(db, "另一案件")
     with pytest.raises(WorkbenchError) as exc:

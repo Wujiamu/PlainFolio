@@ -4,6 +4,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import shutil
 import subprocess
 import sys
 import uuid
@@ -150,6 +151,27 @@ def test_repair_republishes_from_matching_staging_copy(db, store, populated):
     assert consistency.check_consistency(db, store).ok
 
 
+def test_repair_copy_failure_is_retryable_and_orphans_outside_registered_cases_are_reported(
+        db, store, populated, monkeypatch):
+    stored = db.execute(select(models.StoredObject)).scalars().first()
+    target = store.managed_path(stored.relative_path)
+    contents = target.read_bytes()
+    target.unlink()
+    store.stage_bytes(contents, "TEST-ONLY.txt")
+    unregistered = store.root / "cases" / str(uuid.uuid4()) / "TEST-ONLY.txt"
+    unregistered.parent.mkdir(parents=True)
+    unregistered.write_bytes(b"TEST-ONLY")
+    assert store.relative(unregistered) in consistency.check_consistency(db, store).orphan_files
+    with monkeypatch.context() as replaced:
+        def full_disk(*args, **kwargs):
+            raise OSError("TEST-ONLY disk full")
+        replaced.setattr(store, "stage_path", full_disk)
+        failed = consistency.repair_consistency(db, store)
+        assert failed["skipped"] and not failed["repaired"] and not target.exists()
+    assert consistency.repair_consistency(db, store)["repaired"]
+    assert target.read_bytes() == contents
+
+
 def test_backup_writes_manifest_and_refuses_new_writes(db, store, populated, tmp_path,
                                                        monkeypatch, app_database_url):
     destination = tmp_path / "backup"
@@ -263,6 +285,11 @@ def test_restore_into_empty_environment_round_trips(db, store, populated, tmp_pa
         reviewed_text="TEST-ONLY human correction"))
     destination = tmp_path / "backup"
     backup.create_backup(db, store, destination, database_url=app_database_url, pg_bin=PG_BIN)
+    # 直接读源库持久化的期限 JSONB：恢复后必须与之逐字一致（含业务字段与
+    # node_id/hidden 元数据），而不是把断言固定成旧契约里的四个键。
+    source_deadlines = db.execute(
+        select(models.Case.deadlines).where(models.Case.id == populated["case_id"])
+    ).scalar_one()
     expected = {
         "cases": [str(row) for row in db.execute(select(models.Case.id)).scalars().all()],
         "materials": [str(row) for row in db.execute(select(models.Material.id)).scalars().all()],
@@ -318,8 +345,18 @@ def test_restore_into_empty_environment_round_trips(db, store, populated, tmp_pa
         with psycopg.connect(restored_app_url) as connection:
             row = connection.execute("SELECT stage, next_action, deadlines FROM cases").fetchone()
             assert row[:2] == ("举证准备", "补齐证据")
-            assert row[2] == [{"title": "提交证据", "due": "2026-11-23",
-                               "kind": "external", "completed": False}]
+            restored_deadlines = row[2]
+            # 完整持久化值：与备份前源库的 JSONB 逐字一致（顺序、键、元数据都不丢）。
+            assert restored_deadlines == source_deadlines
+            # 关键业务字段仍被显式验证，避免上面的等价断言变成空断言。
+            assert len(restored_deadlines) == 1
+            assert {key: restored_deadlines[0][key]
+                    for key in ("title", "due", "kind", "completed")} == {
+                "title": "提交证据", "due": "2026-11-23",
+                "kind": "external", "completed": False}
+            # 新契约元数据随备份恢复保留：手工期限无节点关联、未隐藏。
+            assert restored_deadlines[0]["node_id"] is None
+            assert restored_deadlines[0]["hidden"] is False
             assert connection.execute("SELECT acquisition FROM materials").fetchone() == ("委托人提供",)
             row = connection.execute(
                 "SELECT id, file_version_id, body, reviewed_text, revision FROM annotations").fetchone()
@@ -418,3 +455,373 @@ def test_manifest_records_the_real_migration_revision(db, store, tmp_path,
     assert manifest["schema_version"] == actual, (manifest["schema_version"], actual)
     assert manifest["schema_version"] != "0002", "清单仍写死旧版本号"
     assert result.destination == destination
+
+
+# --- restore safety regressions -------------------------------------------
+
+
+def _restore_urls(test_database, name: str) -> tuple[str, str, str]:
+    """Admin, migrator and application URLs for a throwaway restore database."""
+    migrator = make_url(test_database[0])
+    app = make_url(test_database[1])
+    admin_url = migrator.set(database="postgres").render_as_string(hide_password=False)
+    return (
+        admin_url,
+        migrator.set(database=name).render_as_string(hide_password=False),
+        app.set(database=name).render_as_string(hide_password=False),
+    )
+
+
+def _create_database(admin_url: str, name: str) -> None:
+    with psycopg.connect(admin_url, autocommit=True) as connection:
+        connection.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+        connection.execute(f'CREATE DATABASE "{name}"')
+
+
+def _drop_database(admin_url: str, name: str) -> None:
+    with psycopg.connect(admin_url, autocommit=True) as connection:
+        connection.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+def _public_table_count(database_url: str) -> int:
+    with psycopg.connect(database_url) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT count(*) FROM information_schema.tables "
+                "WHERE table_schema = 'public'")
+            return cursor.fetchone()[0]
+
+
+def _staging_leftovers(tmp_path: Path, data_root: Path) -> list[Path]:
+    return list(tmp_path.glob(f".{data_root.name}.restore-*"))
+
+
+def test_restore_refuses_complete_manifest_with_incomplete_marker(
+        db, store, populated, tmp_path, app_database_url):
+    """`complete: true` and an INCOMPLETE marker together is still unfinished."""
+    destination = tmp_path / "backup"
+    backup.create_backup(db, store, destination, database_url=app_database_url, pg_bin=PG_BIN)
+    (destination / backup.INCOMPLETE_NAME).write_text("started_at=TEST-ONLY\n",
+                                                      encoding="utf-8")
+    with pytest.raises(WorkbenchError) as exc:
+        backup.verify_backup(destination)
+    assert exc.value.code == ErrorCode.INTEGRITY_ERROR
+
+    target = tmp_path / "incomplete-data"
+    with pytest.raises(WorkbenchError) as exc:
+        backup.restore_backup(destination, data_root=target,
+                              database_url=app_database_url, pg_bin=PG_BIN)
+    assert exc.value.code == ErrorCode.INTEGRITY_ERROR
+    assert not target.exists()
+
+
+def test_restore_rolls_back_grant_failure_and_retries_into_empty_target(
+        db, store, populated, tmp_path, test_database):
+    """A grant failure must roll the whole restore back, not leave half a schema."""
+    destination = tmp_path / "backup"
+    backup.create_backup(db, store, destination, database_url=test_database[1],
+                         pg_bin=PG_BIN)
+    name = "legal_workbench_restore_grant"
+    admin_url, restore_migrator, restore_app = _restore_urls(test_database, name)
+    _create_database(admin_url, name)
+    data_root = tmp_path / "grant-retry-data"
+    original_role = backup.APP_ROLE
+    original_check = backup._require_app_role
+    try:
+        # Force the appended GRANT to fail after the dump has been loaded.
+        backup.APP_ROLE = "lwb_role_that_does_not_exist"
+        backup._require_app_role = lambda _url: None
+        try:
+            with pytest.raises(WorkbenchError) as exc:
+                backup.restore_backup(destination, data_root=data_root,
+                                      database_url=restore_app,
+                                      migration_url=restore_migrator, pg_bin=PG_BIN)
+            assert exc.value.code == ErrorCode.INTERNAL_ERROR
+        finally:
+            backup.APP_ROLE = original_role
+            backup._require_app_role = original_check
+        assert _public_table_count(restore_migrator) == 0, "失败后仍留下表"
+        assert not data_root.exists(), "失败后仍写入最终目录"
+        assert _staging_leftovers(tmp_path, data_root) == []
+
+        report = backup.restore_backup(destination, data_root=data_root,
+                                       database_url=restore_app,
+                                       migration_url=restore_migrator, pg_bin=PG_BIN)
+        assert report["restored_files"] >= 1
+        assert _public_table_count(restore_migrator) > 0
+        assert data_root.is_dir()
+        assert _staging_leftovers(tmp_path, data_root) == []
+    finally:
+        backup.APP_ROLE = original_role
+        backup._require_app_role = original_check
+        _drop_database(admin_url, name)
+
+
+def test_restore_retries_after_corrupt_dump_leaves_empty_target(
+        db, store, populated, tmp_path, test_database):
+    """A corrupt dump must not leave tables or files behind; a good retry works."""
+    destination = tmp_path / "backup"
+    backup.create_backup(db, store, destination, database_url=test_database[1],
+                         pg_bin=PG_BIN)
+    corrupt = tmp_path / "backup-corrupt"
+    shutil.copytree(destination, corrupt)
+    dump = corrupt / backup.DB_DUMP_NAME
+    dump.write_bytes(b"TEST-ONLY not a custom dump")
+    manifest = json.loads((corrupt / backup.MANIFEST_NAME).read_text(encoding="utf-8"))
+    manifest["database"]["sha256"] = backup._sha256_path(dump)
+    manifest["database"]["size"] = dump.stat().st_size
+    (corrupt / backup.MANIFEST_NAME).write_text(json.dumps(manifest), encoding="utf-8")
+
+    name = "legal_workbench_restore_corrupt"
+    admin_url, restore_migrator, restore_app = _restore_urls(test_database, name)
+    _create_database(admin_url, name)
+    data_root = tmp_path / "corrupt-retry-data"
+    try:
+        with pytest.raises(WorkbenchError):
+            backup.restore_backup(corrupt, data_root=data_root,
+                                  database_url=restore_app,
+                                  migration_url=restore_migrator, pg_bin=PG_BIN)
+        assert _public_table_count(restore_migrator) == 0
+        assert not data_root.exists()
+        assert _staging_leftovers(tmp_path, data_root) == []
+
+        report = backup.restore_backup(destination, data_root=data_root,
+                                       database_url=restore_app,
+                                       migration_url=restore_migrator, pg_bin=PG_BIN)
+        assert report["restored_files"] >= 1
+        assert _public_table_count(restore_migrator) > 0
+        assert data_root.is_dir()
+    finally:
+        _drop_database(admin_url, name)
+
+
+def test_restore_rejects_role_urls_pointing_at_different_databases(
+        db, store, populated, tmp_path, test_database):
+    """The app role URL must name the same database the migration URL restores."""
+    destination = tmp_path / "backup"
+    backup.create_backup(db, store, destination, database_url=test_database[1],
+                         pg_bin=PG_BIN)
+    name = "legal_workbench_restore_mismatch"
+    admin_url, restore_migrator, _restore_app = _restore_urls(test_database, name)
+    _create_database(admin_url, name)
+    data_root = tmp_path / "mismatch-data"
+    try:
+        with pytest.raises(WorkbenchError) as exc:
+            backup.restore_backup(destination, data_root=data_root,
+                                  database_url=test_database[1],
+                                  migration_url=restore_migrator, pg_bin=PG_BIN)
+        assert exc.value.code == ErrorCode.INVALID_INPUT
+        assert not data_root.exists()
+        assert _public_table_count(restore_migrator) == 0
+    finally:
+        _drop_database(admin_url, name)
+
+
+def test_cli_restore_runs_as_migration_role_and_audits_restored_database(
+        db, store, populated, tmp_path, test_database):
+    """Real CLI entry: the app DML role cannot create tables, so the CLI must
+    restore through the migration role, and the audit row must land in the
+    restored database."""
+    destination = tmp_path / "backup"
+    backup.create_backup(db, store, destination, database_url=test_database[1],
+                         pg_bin=PG_BIN)
+    name = "legal_workbench_restore_cli"
+    admin_url, restore_migrator, restore_app = _restore_urls(test_database, name)
+    _create_database(admin_url, name)
+    data_root = tmp_path / "cli-restored-data"
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(BACKEND / "src"),
+        "LWB_DATABASE_URL": restore_app,
+        "LWB_MIGRATION_URL": restore_migrator,
+        "LWB_DATA_ROOT": str(data_root),
+    }
+    if PG_BIN:
+        env["LWB_PG_BIN"] = PG_BIN
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "legal_workbench.cli", "restore",
+             "--destination", str(destination), "--data-root", str(data_root)],
+            cwd=BACKEND, env=env, capture_output=True, text=True, timeout=120,
+        )
+        assert result.returncode == 0, result.stderr
+        payload = json.loads(result.stdout)
+        assert payload["restored_files"] >= 1
+        # Schema exists: the restore did not run as the DML-only app role.
+        assert _public_table_count(restore_migrator) > 0
+        with psycopg.connect(restore_app) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT count(*) FROM audit_events WHERE operation='backup.restore'")
+                assert cursor.fetchone()[0] == 1
+    finally:
+        _drop_database(admin_url, name)
+
+
+def test_restore_sql_error_rolls_back_and_retry_succeeds(
+        db, store, populated, tmp_path, test_database):
+    """A real psql SQL error must roll back and let the same empty target be
+    retried; the now-unreferenced staging tree is reclaimed."""
+    destination = tmp_path / "backup"
+    backup.create_backup(db, store, destination, database_url=test_database[1],
+                         pg_bin=PG_BIN)
+    name = "legal_workbench_restore_sql_error"
+    admin_url, restore_migrator, restore_app = _restore_urls(test_database, name)
+    _create_database(admin_url, name)
+    data_root = tmp_path / "sql-error-data"
+
+    real_run = backup._run_restore_script
+
+    def run_with_broken_tail(script, database_url, pg_bin):
+        # Fail *after* the dump has been loaded, inside the same transaction.
+        with script.open("a", encoding="utf-8") as handle:
+            handle.write("SELECT 1/0;\n")
+        return real_run(script, database_url, pg_bin)
+
+    backup._run_restore_script = run_with_broken_tail
+    try:
+        try:
+            with pytest.raises(WorkbenchError) as exc:
+                backup.restore_backup(destination, data_root=data_root,
+                                      database_url=restore_app,
+                                      migration_url=restore_migrator, pg_bin=PG_BIN)
+            # Confirmed rollback: the staged tree is reclaimed and retry allowed.
+            assert "可重试" in exc.value.message
+            assert _public_table_count(restore_migrator) == 0
+            assert not data_root.exists()
+            assert _staging_leftovers(tmp_path, data_root) == []
+        finally:
+            backup._run_restore_script = real_run
+        report = backup.restore_backup(destination, data_root=data_root,
+                                       database_url=restore_app,
+                                       migration_url=restore_migrator, pg_bin=PG_BIN)
+        assert report["restored_files"] >= 1
+        assert _public_table_count(restore_migrator) > 0
+        assert data_root.is_dir()
+    finally:
+        _drop_database(admin_url, name)
+
+
+@pytest.mark.parametrize("after_commit", ["lost-connection", "interrupted"])
+def test_restore_keeps_staging_when_commit_may_have_landed(
+        db, store, populated, tmp_path, test_database, monkeypatch, after_commit):
+    """psql can fail after COMMIT (dropped connection): the database may already
+    reference the staged files, so they must survive for a human to finish."""
+    destination = tmp_path / "backup"
+    backup.create_backup(db, store, destination, database_url=test_database[1],
+                         pg_bin=PG_BIN)
+    name = "legal_workbench_restore_committed"
+    admin_url, restore_migrator, restore_app = _restore_urls(test_database, name)
+    _create_database(admin_url, name)
+    data_root = tmp_path / "committed-data"
+
+    real_run = backup._run_restore_script
+
+    def commit_then_report_failure(script, database_url, pg_bin):
+        real_run(script, database_url, pg_bin)
+        if after_commit == "interrupted":
+            raise KeyboardInterrupt
+        raise backup._RestoreExecutionError(
+            ErrorCode.INTERNAL_ERROR, "模拟 COMMIT 后连接丢失",
+            {"stderr": "server closed the connection unexpectedly"})
+
+    monkeypatch.setattr(backup, "_run_restore_script", commit_then_report_failure)
+    try:
+        with pytest.raises(WorkbenchError) as exc:
+            backup.restore_backup(destination, data_root=data_root,
+                                  database_url=restore_app,
+                                  migration_url=restore_migrator, pg_bin=PG_BIN)
+        assert exc.value.code == ErrorCode.INTERNAL_ERROR
+        staging = Path(exc.value.details["staging"])
+        assert staging.is_dir(), "数据库已提交时必须保留暂存文件"
+        assert _public_table_count(restore_migrator) > 0
+        assert not data_root.exists()
+        # The diagnostic names the real recoverable path.
+        assert str(staging) in exc.value.message
+        assert str(data_root) in exc.value.message
+        manifest = json.loads((destination / backup.MANIFEST_NAME).read_text(encoding="utf-8"))
+        for entry in manifest["files"]:
+            assert (staging / entry["relative_path"]).is_file()
+    finally:
+        _drop_database(admin_url, name)
+
+
+def test_restore_keeps_staging_when_outcome_unknown(
+        db, store, populated, tmp_path, test_database, monkeypatch):
+    """If a fresh connection cannot confirm the transaction rolled back, keep the
+    staged files rather than risk deleting what the database may reference."""
+    destination = tmp_path / "backup"
+    backup.create_backup(db, store, destination, database_url=test_database[1],
+                         pg_bin=PG_BIN)
+    name = "legal_workbench_restore_unknown"
+    admin_url, restore_migrator, restore_app = _restore_urls(test_database, name)
+    _create_database(admin_url, name)
+    data_root = tmp_path / "unknown-data"
+
+    real_is_empty = backup._database_is_empty
+    calls = {"n": 0}
+
+    def probe_connection_lost(database_url, pg_bin):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return real_is_empty(database_url, pg_bin)  # pre-check: empty
+        raise psycopg.OperationalError("connection lost while re-checking")
+
+    def report_failure(dump, database_url, pg_bin):
+        raise backup._RestoreExecutionError(
+            ErrorCode.INTERNAL_ERROR, "pg_restore 失败", {"stderr": "connection reset"})
+
+    monkeypatch.setattr(backup, "_pg_restore", report_failure)
+    monkeypatch.setattr(backup, "_database_is_empty", probe_connection_lost)
+    try:
+        with pytest.raises(WorkbenchError) as exc:
+            backup.restore_backup(destination, data_root=data_root,
+                                  database_url=restore_app,
+                                  migration_url=restore_migrator, pg_bin=PG_BIN)
+        assert exc.value.code == ErrorCode.INTERNAL_ERROR
+        staging = Path(exc.value.details["staging"])
+        assert staging.is_dir(), "无法判定时必须保留暂存文件"
+        assert exc.value.details["probe_error"] == "OperationalError"
+        assert not data_root.exists()
+        assert _public_table_count(restore_migrator) == 0
+    finally:
+        _drop_database(admin_url, name)
+
+
+def test_promote_staging_failure_names_the_staging_location(tmp_path):
+    """A post-commit file-move failure must point a human at the staged files."""
+    staging = tmp_path / ".data.restore-test"
+    staging.mkdir()
+    (staging / "keep.txt").write_text("TEST-ONLY", encoding="utf-8")
+    data_root = tmp_path / "data"
+    data_root.mkdir()
+    (data_root / "occupied.txt").write_text("x", encoding="utf-8")
+
+    with pytest.raises(WorkbenchError) as exc:
+        backup._promote_staging(staging, data_root)
+    assert exc.value.code == ErrorCode.CONFLICT
+    assert exc.value.details["staging"] == str(staging)
+    assert str(staging) in exc.value.message
+    assert str(data_root) in exc.value.message
+    assert staging.is_dir(), "失败后暂存目录必须仍在"
+
+
+def test_second_backup_does_not_clear_first_backup_maintenance(
+        db, store, populated, tmp_path, test_database, monkeypatch):
+    dump = backup._pg_dump
+
+    def nested_backup(database_url, path, pg_bin):
+        with get_session_factory()() as second:
+            with pytest.raises(WorkbenchError) as exc:
+                backup.create_backup(second, store, tmp_path / "second",
+                                     database_url=database_url, pg_bin=pg_bin)
+            assert exc.value.code == ErrorCode.MAINTENANCE
+            assert second.execute(text("SELECT active FROM maintenance_state")).scalar_one() is True
+        dump(database_url, path, pg_bin)
+
+    monkeypatch.setattr(backup, "_pg_dump", nested_backup)
+    result = backup.create_backup(db, store, tmp_path / "first",
+                                  database_url=test_database[1], pg_bin=PG_BIN)
+    assert result.complete
+    assert not (tmp_path / "second").exists()
+    assert db.execute(text("SELECT active FROM maintenance_state")).scalar_one() is False

@@ -65,6 +65,8 @@ def parse_pdf(path: Path, config: ParseConfig | None = None,
     units = list(iter_pdf_units(path, config, force_ocr_pages))
     warnings = [f"第 {unit.locator.get('page')} 页失败: {unit.error}"
                 for unit in units if unit.status == "failed"]
+    warnings.extend(f"第 {unit.locator.get('page')} 页: {warning}"
+                    for unit in units for warning in unit.warnings)
     if not units:
         units = [ParsedUnit(unit_key="pdf:0", locator={"type": "pdf"}, text="",
                             status="no_text_detected")]
@@ -150,6 +152,11 @@ def _parse_page(page, index: int, config: ParseConfig, force_ocr: bool = False) 
     except ParseError as exc:
         if not is_ocr_unavailable(exc) or config.ocr_missing_policy == "error":
             raise
+        if native.strip() and quality["replacement_ratio"] <= PDF_CONFIG["replacement_ratio"]:
+            return ParsedUnit(
+                unit_key=f"pdf:{page_no}", locator=locator, text=native, method="native",
+                status="extracted", warnings=[f"未执行 OCR，已保留原生文字层: {exc.message}"],
+            )
         return ParsedUnit(
             unit_key=f"pdf:{page_no}", locator=locator, text="", method="ocr",
             status="failed", error=f"ocr_unavailable: {exc.message}",

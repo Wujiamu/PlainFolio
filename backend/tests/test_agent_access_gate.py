@@ -374,6 +374,15 @@ def test_a_broken_policy_file_degrades_to_deny_all(policy_file, payload):
     _forbidden(lambda: mcp_server.list_cases(limit=20))
 
 
+def test_invalid_existing_policy_does_not_fall_back_to_environment(policy_file, monkeypatch):
+    policy_file.parent.mkdir(parents=True)
+    policy_file.write_text("partial", encoding="utf-8")
+    monkeypatch.setenv(agent_access.ACCESS_MODE_ENV, "allow_all")
+    policy = agent_access.load_access_policy()
+    assert policy.mode == agent_access.DENY_ALL
+    assert policy.source == agent_access.SOURCE_INVALID_CONFIG
+
+
 def test_an_empty_allowlist_file_is_normalised_to_deny_all(policy_file):
     policy_file.parent.mkdir(parents=True, exist_ok=True)
     policy_file.write_text(json.dumps({"mode": "allowlist", "allowed_case_ids": [],
@@ -495,6 +504,17 @@ def test_env_allow_all_is_never_the_default(policy_file, monkeypatch):
     policy = agent_access.load_access_policy()
     assert policy.mode == agent_access.ALLOW_ALL and policy.source == agent_access.SOURCE_ENV
     assert not policy_file.exists()
+
+
+def test_env_and_file_allowlists_intersect(policy_file, monkeypatch, two_cases):
+    first, second = two_cases
+    monkeypatch.setenv(agent_access.ACCESS_MODE_ENV, "allowlist")
+    monkeypatch.setenv(agent_access.ALLOWED_CASES_ENV, f"{first},{second}")
+    assert set(agent_access.load_access_policy().allowed_case_ids) == {first, second}
+    agent_access.grant_case(second)
+    assert agent_access.load_access_policy().allowed_case_ids == (second,)
+    monkeypatch.setenv(agent_access.ALLOWED_CASES_ENV, str(first))
+    assert agent_access.load_access_policy().mode == "deny_all"
 
 
 def test_a_locked_policy_file_cannot_be_reopened_by_the_environment(policy_file, monkeypatch):

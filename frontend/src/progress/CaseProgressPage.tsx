@@ -249,9 +249,6 @@ function CaseProgress({ caseId }: { caseId: string }) {
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  const stages = useMemo(
-    () => (snapshot?.nodes ?? []).filter((n) => n.kind === 'stage' && n.removed_at === null),
-    [snapshot]);
   const moveCandidates = useMemo(() => {
     if (!moveNode || !snapshot || !rules) return [];
     const forbidden = new Set<string>([moveNode.id]);
@@ -364,6 +361,12 @@ function CaseProgress({ caseId }: { caseId: string }) {
               readOnly={archivedAt !== null}
               activeStageTitle={snapshot.nodes.find((n) => n.kind === 'stage' && n.state === 'doing')?.title}
               materials={materials}
+              materialsTotal={materialsTotal}
+              materialsLoading={materialsLoading}
+              materialsError={materialsError}
+              onLoadMoreMaterials={() => { void loadMaterials(materials.length, materials.length > 0); }}
+              nodes={snapshot.nodes}
+              selectedNodeId={selectedId}
             />
             <ChangeReviewPanel snapshot={snapshot} rules={rules} readOnly={archivedAt !== null} onCommand={asyncExecute}
               focused={zone === 'review'} onFocusZone={() => setZone('review')}
@@ -516,13 +519,15 @@ async function sendCommand(caseId: string, command: ProgressCommand): Promise<Ap
         parent_id: command.parent_id, kind: command.kind, title: command.title,
         position: command.position ?? null, state: command.state ?? null,
         note: command.note ?? null, date_start: command.date_start ?? null,
-        date_end: command.date_end ?? null, request_key: command.request_key ?? null });
+        date_end: command.date_end ?? null, request_key: command.request_key ?? null,
+        sync_deadline: command.sync_deadline ?? false });
     case 'update_node': {
       // 审查 11：只发送实际提供的字段；显式 null 清空，未提供＝不动。
       const changes: Record<string, unknown> = {};
       for (const key of ['title', 'state', 'note', 'date_start', 'date_end'] as const) {
         if (key in command.changes) changes[key] = command.changes[key] ?? null;
       }
+      if (command.changes.sync_deadline) changes.sync_deadline = true;
       return progressApi.updateNode(caseId, command.node_id, command.expected_revision,
         changes as Parameters<typeof progressApi.updateNode>[3]);
     }

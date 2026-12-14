@@ -473,11 +473,72 @@ def test_exact_values_keep_currencies_apart():
     assert dates == ["2026-01-05"]
 
 
+def test_amount_punctuation_is_distinct_from_thousands_and_decimal_separators():
+    hits = extract_exact_values("金额：100元，200元。The fee is USD 100. Paid 50 USD. 100.1234567元。")
+    assert [(hit.amount, hit.currency) for hit in hits if hit.kind == "amount"] == [
+        (100, "CNY"), (200, "CNY"), (100, "USD"), (50, "USD"),
+    ]
+
+
 def test_tabular_cell_currency_pairs_with_adjacent_amount():
     text = "A2: 2026-01-05\nB2: 3017\nC2: =D2 => CNY\nD2: 3,500,000.00"
     hits = [hit for hit in extract_exact_values(text) if hit.kind == "amount"]
     assert any(hit.amount is not None and str(hit.amount) == "3500000.00"
                and hit.currency == "CNY" for hit in hits)
+
+
+def test_sheet_formula_source_is_visible_without_indexing_branch_values(tmp_path):
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["年度", "币种", "账号后四位", "已付金额", "判断"])
+    sheet.append([2026, "USD", 7634, 900, '=IF(A2>1,"100元","200元")'])
+    path = tmp_path / "TEST-ONLY.xlsx"
+    workbook.save(path)
+    row = parse_file(path).units[1]
+    assert "100元" in row.text and row.warnings
+    amounts = [hit for hit in extract_exact_values(row.text, row.locator) if hit.kind == "amount"]
+    assert [(hit.raw_text, hit.currency) for hit in amounts] == [("900", "USD")]
+    assert row.text[amounts[0].start:amounts[0].end] == "900"
+
+
+def test_numeric_table_header_scale_and_currency_column_constraints(tmp_path):
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["已付金额（万元）", "币种"])
+    sheet.append([1, "CNY"])
+    sheet.append(["100元", "USD"])
+    other = workbook.create_sheet()
+    other.append(["年度", "币别", "税率", "实际支付"])
+    other.append([2026, "USD", 0.13, 900])
+    path = tmp_path / "TEST-ONLY.xlsx"
+    workbook.save(path)
+    units = parse_file(path).units
+    amounts = [hit for row in units for hit in extract_exact_values(row.text, row.locator)
+               if hit.kind == "amount"]
+    assert [(hit.amount, hit.currency) for hit in amounts] == [(10000, "CNY"), (900, "USD")]
+    assert any("不一致" in warning for row in units for warning in row.warnings)
+
+
+def test_short_pdf_native_text_survives_unavailable_ocr(tmp_path):
+    file = tmp_path / "TEST-ONLY.pdf"
+    file.write_bytes(_pdf_bytes(["Paid 200 dollars"]))
+    result = parse_file(file, ParseConfig(enable_ocr=False))
+    assert result.status == "partial"
+    assert "Paid 200 dollars" in result.units[0].text
+    assert result.units[0].method == "native" and result.units[0].warnings
+
+
+def test_csv_material_has_logical_row_locations(tmp_path):
+    file = tmp_path / "TEST-ONLY.csv"
+    file.write_text('付款方,摘要\n甲方,"款项,到账"\n', encoding="utf-8")
+    result = parse_file(file)
+    assert result.status == "complete"
+    assert result.units[1].locator == {"type": "csv", "row": 2}
+    assert result.units[1].text == "甲方 | 款项,到账"
 
 
 def test_identifiers_reject_citizen_id_and_logistics_number():

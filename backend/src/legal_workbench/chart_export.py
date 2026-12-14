@@ -1,4 +1,8 @@
-"""Case-scoped chart projection, citation preflight and review bundle."""
+"""案件维度对外图表投影、引用预检与审计包构建服务。
+
+负责将关系图（含冻结快照、图层筛选、资金流向分币种子图）及诉请金额分组投影为统一的图表断言与引用列表；
+针对「工作版 / 客户沟通版 / 当庭呈递版」三态实施不同的阻断与豁免规则，保证预检、引用附表与 SVG/PNG 导出完全同源。
+"""
 from __future__ import annotations
 
 import csv
@@ -14,14 +18,45 @@ from uuid import UUID
 from pydantic import Field
 from sqlalchemy.orm import Session
 
-from . import cases, claims, evidence_catalog, graph, models, search
+from . import cases, claims, evidence_catalog, fund_flow, graph, models, search
 from .coverage import coverage_for_version
 from .errors import ErrorCode, WorkbenchError
-from .schemas import Contract, RelationAttrs, UtcDatetime
+from .schemas import (Contract, FundFlowAnalysisOutput, FundFlowCurrencyBucket,
+                      RelationAttrs, UtcDatetime)
 
 ChartType = Literal["graph", "claims"]
 ChartProfile = Literal["working", "client", "court"]
 ExternalProfile = Literal["client", "court"]
+
+
+class ChartGraphScope(Contract):
+    """Optional server-side projection scope for external graph exports.
+
+    The client never decides which rows are cited: it only states which layer
+    relation kinds are visible in ``hide`` mode (or which fund-flow currency is
+    being exported).  The server applies that predicate to the live confirmed
+    graph or the selected frozen snapshot, so preflight, citation rows and the
+    SVG/PNG projection all describe the same edge set.
+    """
+
+    #: ``None`` = no layer filter (dim mode / no scope); ``[]`` = hide every
+    #: layer, i.e. an explicitly empty projection.
+    relation_kinds: list[str] | None = Field(default=None, max_length=20)
+    include_disputed: bool = False
+    #: Narrow to fund-flow edges of one currency (``unknown_currency`` for
+    #: unlabelled amounts).  Normalised with the shared fund_flow rules.
+    currency: str | None = Field(default=None, max_length=32)
+
+
+def normalize_relation_kinds(values: list[str] | None) -> list[str] | None:
+    """将全空字符串列表归一为显式空图层 ``[]``，其余列表原样返回。
+
+    HTTP ``relation_kinds=`` 与 CLI ``--layer ''`` 会传入 ``[""]``；将其转为 ``[]`` 以表示隐藏全部图层，
+    ``None`` 则表示不筛选图层；若混合了非空值则保留以便后续未知类型校验正常拦截。
+    """
+    if values and all(item == "" for item in values):
+        return []
+    return values
 
 
 class ChartRequest(Contract):
@@ -30,6 +65,7 @@ class ChartRequest(Contract):
     profile: ChartProfile
     snapshot_id: UUID | None = None
     excluded_suspected: list[UUID] = Field(default_factory=list, max_length=500)
+    graph_scope: ChartGraphScope | None = None
 
 
 class ChartAuditQuery(Contract):
@@ -129,6 +165,7 @@ class ChartAuditBundle(Contract):
     chart_meta: ChartMeta
     assertions: list[ChartAssertion]
     preflight: ChartPreflight
+    fund_flow: FundFlowAnalysisOutput | None = None
 
 
 class ChartCitationTable(Contract):
@@ -136,6 +173,7 @@ class ChartCitationTable(Contract):
     assertions: list[ChartAssertion]
     rows: list[CitationRow]
     waivers: list[ChartWaiver]
+    fund_flow: FundFlowAnalysisOutput | None = None
 
 
 def _same_case(session: Session, model: type, key: UUID | None, case_id: UUID):
@@ -155,7 +193,88 @@ def _source_record(case_id: UUID, ref: dict, source_id: UUID) -> models.GraphSou
     )
 
 
+def _currency_key(raw: str) -> str:
+    """Normalise a requested currency the same way fund_flow buckets it.
+
+    ``fund_flow._normalize_currency`` upper-cases real codes but keeps the
+    canonical ``unknown_currency`` token lower-case; an explicitly requested
+    ``unknown_currency`` must therefore map onto that same token instead of
+    becoming ``UNKNOWN_CURRENCY`` and matching nothing.
+    """
+    code = fund_flow._normalize_currency(raw)
+    return fund_flow.UNKNOWN_CURRENCY if code == fund_flow.UNKNOWN_CURRENCY.upper() else code
+
+
+def _scoped_edges(payload: dict, scope: "ChartGraphScope | None") -> list[dict]:
+    """按图层关系类型或资金币种范围过滤已确认的关系边。
+
+    ``relation_kinds is None`` 时不过滤，``[]`` 隐藏全部图层；指定币种时收窄为对应币种的资金流向子图。
+    """
+    edges = list(payload["edges"])
+    if scope is None:
+        return edges
+    if scope.currency:
+        # A currency scope is already a fund_flow subgraph: the layer toggles of
+        # the canvas must not silently empty it.
+        wanted = _currency_key(scope.currency)
+        return [edge for edge in edges
+                if edge["kind"] == fund_flow.FUND_FLOW_KIND
+                and fund_flow._normalize_currency(
+                    (edge.get("attrs") or {}).get("currency")) == wanted]
+    kind_labels = {rule["value"]: rule["label"]
+                   for rule in graph.graph_rules.get_rules()["relation_kinds"]}
+    if scope.relation_kinds is not None:
+        unknown = sorted({kind for kind in scope.relation_kinds if kind not in kind_labels})
+        if unknown:
+            raise WorkbenchError(ErrorCode.INVALID_INPUT, "未知关系类型：" + "、".join(unknown))
+        allowed = set(scope.relation_kinds)
+
+        def layer_keeps(edge: dict) -> bool:
+            """判断单条边在当前图层或争议图层开关下是否保留。"""
+            # Mirrors frontend ``edgeLayerMatches``: the disputed layer holds
+            # suspected/disputed edges regardless of their relation kind.
+            if scope.include_disputed and edge["credibility"] in ("suspected", "disputed"):
+                return True
+            return edge["kind"] in allowed
+
+        edges = [edge for edge in edges if layer_keeps(edge)]
+    return edges
+
+
+def _fund_projection(edges: list[dict], names: dict, scope: "ChartGraphScope | None"):
+    """使用共享的 ``fund_flow`` 引擎对过滤后的同一批关系边做分币种聚合投影。"""
+    if scope is None or not scope.currency:
+        return None
+    result = fund_flow.analyze_fund_flows([
+        {"id": edge["relation_id"], "from_id": edge["from_entity_id"],
+         "to_id": edge["to_entity_id"], "kind": edge["kind"],
+         "credibility": edge["credibility"], "directed": edge["directed"],
+         "amount_cents": (edge.get("attrs") or {}).get("amount_cents"),
+         "currency": (edge.get("attrs") or {}).get("currency")}
+        for edge in edges
+    ])
+    # The requested currency always comes back, even when the scoped subgraph has
+    # no priced flow: the export then renders an empty chart instead of guessing.
+    result["currencies"].setdefault(_currency_key(scope.currency), {
+        "flows": [], "entity_balances": [], "cycles": [], "unpriced_edge_ids": [],
+        "undirected_edge_ids": [],
+    })
+    # ``undirected_edge_ids`` stays on the engine result only: the D1 contract is
+    # unchanged and the renderer reads the directed flag from the same assertions.
+    fields = ("flows", "entity_balances", "cycles", "unpriced_edge_ids")
+    return FundFlowAnalysisOutput(
+        currencies={code: FundFlowCurrencyBucket(**{key: bucket[key] for key in fields})
+                    for code, bucket in result["currencies"].items()},
+        total_included_edges=result["total_included_edges"],
+        entity_names={str(key): value for key, value in names.items()},
+    )
+
+
 def _graph_projection(session: Session, case_id: UUID, request: ChartRequest, meta: ChartMeta):
+    """将指定关系图或冻结快照投影为图表断言与分币种资金流向子图。
+
+    当庭版禁止直接导出未冻结且存在待新增图的草稿；支持按图层、币种与待查排除列表收窄出图范围。
+    """
     row = graph._graph_or_error(session, case_id, request.target_id)
     pending = bool(graph._pending_scope(session, case_id, row.id))
     inputs = []
@@ -170,31 +289,43 @@ def _graph_projection(session: Session, case_id: UUID, request: ChartRequest, me
     elif request.profile != "working" and (
         "graph", str(row.id)
     ) in graph._pending_additions(session, case_id):
-        return pending, inputs
+        return pending, inputs, None
     elif request.profile == "court":
-        return pending, inputs
+        return pending, inputs, None
     else:
         entries = {} if request.profile == "working" else graph._pending_entries(session, case_id)
         payload = graph._build_payload(session, case_id, row, entries)
+    scope = request.graph_scope
     meta.title = payload["graph"]["title"]
+    if scope is not None and scope.currency:
+        meta.currency = _currency_key(scope.currency)
+        meta.title = f"{meta.title}（{meta.currency}）"
     names = {UUID(node["entity_id"]): node["name"] for node in payload["nodes"]}
+    kinds = {rule["value"]: rule["label"]
+             for rule in graph.graph_rules.get_rules()["relation_kinds"]}
+    scoped = _scoped_edges(payload, scope)
+    excluded = set(request.excluded_suspected)
+    allowed = {UUID(edge["relation_id"]) for edge in scoped
+               if edge["credibility"] == "suspected" and request.profile == "court"}
+    if excluded - allowed:
+        raise WorkbenchError(ErrorCode.INVALID_INPUT, "仅能排除本图当庭范围的待查关系")
+    kept = [edge for edge in scoped
+            if not (request.profile != "working" and edge["credibility"] == "ruled_out")
+            and UUID(edge["relation_id"]) not in excluded]
+    # Layer hiding filters edges only (the canvas keeps every node visible); a
+    # currency scope is a fund subgraph, so it keeps just the flow endpoints.
+    fund_only = scope is not None and bool(scope.currency)
+    endpoints = {UUID(edge["from_entity_id"]) for edge in kept} \
+        | {UUID(edge["to_entity_id"]) for edge in kept}
     for node in payload["nodes"]:
+        if fund_only and UUID(node["entity_id"]) not in endpoints:
+            continue
         inputs.append((ChartAssertion(target_id=node["entity_id"], display=node["name"],
                                       object_type="entity", kind=node["kind"],
                                       x=node["x"], y=node["y"], roles=node["roles"]),
                        node["sources"]))
-    kinds = {rule["value"]: rule["label"] for rule in graph.graph_rules.get_rules()["relation_kinds"]}
-    excluded = set(request.excluded_suspected)
-    allowed = {UUID(edge["relation_id"]) for edge in payload["edges"]
-               if edge["credibility"] == "suspected" and request.profile == "court"}
-    if excluded - allowed:
-        raise WorkbenchError(ErrorCode.INVALID_INPUT, "仅能排除本图当庭范围的待查关系")
-    for edge in payload["edges"]:
-        if request.profile != "working" and edge["credibility"] == "ruled_out":
-            continue
+    for edge in kept:
         edge_id = UUID(edge["relation_id"])
-        if edge_id in excluded:
-            continue
         left, right = UUID(edge["from_entity_id"]), UUID(edge["to_entity_id"])
         kind = kinds.get(edge["kind"], edge["kind"])
         caption = f"{names[left]} {'→' if edge['directed'] else '—'} {names[right]} · {kind}"
@@ -205,11 +336,12 @@ def _graph_projection(session: Session, case_id: UUID, request: ChartRequest, me
             credibility=edge["credibility"], from_entity_id=left, to_entity_id=right,
             directed=edge["directed"], attrs=RelationAttrs.model_validate(edge["attrs"] or {}),
         ), edge["sources"]))
-    return pending, inputs
+    return pending, inputs, _fund_projection(kept, names, scope)
 
 
 def _claims_projection(session: Session, case_id: UUID, request: ChartRequest, meta: ChartMeta):
-    if request.snapshot_id or request.excluded_suspected:
+    """将指定诉请分组的已确认金额条目投影为图表断言列表（不支持快照或图层参数）。"""
+    if request.snapshot_id or request.excluded_suspected or request.graph_scope is not None:
         raise WorkbenchError(ErrorCode.INVALID_INPUT, "诉请金额采用当前分组的冻结摘要")
     group = _same_case(session, models.ClaimGroup, request.target_id, case_id)
     if group is None or group.removed_at is not None:
@@ -239,7 +371,7 @@ def _claims_projection(session: Session, case_id: UUID, request: ChartRequest, m
         inputs.append((ChartAssertion(target_id=item.id, display=display, object_type="claim",
                                       kind=item.category, amount_cents=item.amount_cents),
                        [dict(source_id=item.id, ref=ref)] if any(ref.values()) else []))
-    return pending, inputs
+    return pending, inputs, None
 
 
 _ADAPTERS = {"graph": _graph_projection, "claims": _claims_projection}
@@ -247,6 +379,11 @@ _ADAPTERS = {"graph": _graph_projection, "claims": _claims_projection}
 
 def _resolve_bundle(session: Session, case_id: UUID, request: ChartRequest,
                     *, include_context: bool) -> ChartAuditBundle:
+    """核心装配函数：加案件共享锁后统一生成图表元数据、断言列表、预检问题及出处详情。
+
+    对外版本（client/court）会核查冻结快照、待确认变更、待查关系、缺失出处、未入目录出处及解析缺页问题；
+    诉请图表额外计算断言摘要 SHA-256，``include_context=True`` 时一并附带原文上下文供审计包核对。
+    """
     cases.lock_case_shared(session, case_id)
     external = request.profile != "working"
     court = request.profile == "court"
@@ -256,6 +393,7 @@ def _resolve_bundle(session: Session, case_id: UUID, request: ChartRequest,
     issues: list[ChartIssue] = []
 
     def issue(code: str, target: UUID, message: str, *, blocker=False, can_override=False):
+        """登记或合并同一目标与问题码的预检告警/阻断项。"""
         existing = next((i for i in issues if i.code == code and i.target_id == target), None)
         if existing is not None:
             if blocker:
@@ -267,7 +405,7 @@ def _resolve_bundle(session: Session, case_id: UUID, request: ChartRequest,
                                  severity="blocker" if blocker else "warning",
                                  can_override=can_override))
 
-    pending, inputs = _ADAPTERS[request.chart_type](session, case_id, request, meta)
+    pending, inputs, fund = _ADAPTERS[request.chart_type](session, case_id, request, meta)
     if court and request.chart_type == "graph" and request.snapshot_id is None:
         issue("missing_snapshot", request.target_id, "当庭版须选用已冻结的关系图快照", blocker=True)
     if pending and external:
@@ -363,22 +501,32 @@ def _resolve_bundle(session: Session, case_id: UUID, request: ChartRequest,
                             sort_keys=True, ensure_ascii=False, separators=(",", ":"))
         meta.digest = hashlib.sha256(packed.encode("utf-8")).hexdigest()
     preflight = ChartPreflight(chart_meta=meta, issues=issues)
-    return ChartAuditBundle(chart_meta=meta, assertions=assertions, preflight=preflight)
+    return ChartAuditBundle(chart_meta=meta, assertions=assertions, preflight=preflight,
+                            fund_flow=fund)
 
 
 def preflight_chart_export(session: Session, case_id: UUID, request: ChartRequest) -> ChartPreflight:
+    """执行图表对外导出预检（不拉取原文上下文），返回阻断项与告警列表。"""
     return _resolve_bundle(session, case_id, request, include_context=False).preflight
 
 
 def build_chart_audit_bundle(session: Session, case_id: UUID,
                              request: ChartRequest) -> ChartAuditBundle:
-    if request.profile not in ("client", "court") or request.excluded_suspected:
+    """构建含原文上下文的图表核对审计包（仅允许 ``client`` 与 ``court`` 两种对外口径）。"""
+    if request.profile not in ("client", "court"):
         raise WorkbenchError(ErrorCode.INVALID_INPUT, "审计包仅接受客户沟通态或当庭呈递态")
+    # ``excluded_suspected`` 与预检/引证走同一套规则（_resolve_bundle 内按收窄后的
+    # 当庭待查集合校验），这里不再单独拒绝，否则新增入口传了也必然报错。
     return _resolve_bundle(session, case_id, request, include_context=True)
 
 
 def chart_citation_table(session: Session, case_id: UUID, request: CitationRequest,
                          *, human: bool = False) -> ChartCitationTable:
+    """生成图表对外引用索引附表，并严格校验所有阻断项已解决或由人工逐项豁免。
+
+    仅 ``human=True`` 允许提交 waivers 例外说明；待查关系豁免后会标注为「待举证主张」，
+    资金流向边会在断言中附加规范化币种与金额。
+    """
     if request.waivers and not human:
         raise WorkbenchError(ErrorCode.FORBIDDEN, "仅人工入口可逐项登记例外")
     bundle = _resolve_bundle(session, case_id, request, include_context=False)
@@ -401,18 +549,25 @@ def chart_citation_table(session: Session, case_id: UUID, request: CitationReque
         assertion.held_for_proof = ("suspected_in_court", assertion.target_id) in waived
         if assertion.held_for_proof:
             assertion.display += "（待举证主张）"
+        # 引用行是给 Markdown/CSV 用的对外断言：资金边必须带上结构化币种/金额，
+        # 否则表格只剩标题、与图上标注不一致。普通图模型（assertion.display）
+        # 和摘要拼接保持原样。
+        row_assertion = assertion.display
+        if assertion.object_type == "relation" and assertion.kind == fund_flow.FUND_FLOW_KIND:
+            row_assertion += " · " + _fund_flow_amount(assertion.attrs)
         for source in assertion.sources:
             location = _format_source_location(source.page, source.locator)
             for evidence_label in source.evidence_labels or ["未编号"]:
                 number = evidence_label.split(" 第", 1)[0]
                 rows.append(CitationRow(
-                    index=len(rows) + 1, target_id=assertion.target_id, assertion=assertion.display,
+                    index=len(rows) + 1, target_id=assertion.target_id, assertion=row_assertion,
                     evidence_number=number, evidence_name=names.get(number, source.material_title),
                     location=location, proves=source.proves or "", file_name=source.file_name,
                     file_version_id=source.file_version_id,
                 ))
     return ChartCitationTable(chart_meta=bundle.chart_meta, assertions=bundle.assertions,
-                              rows=rows, waivers=list(waived.values()))
+                              rows=rows, waivers=list(waived.values()),
+                              fund_flow=bundle.fund_flow)
 
 
 def _as_int(value: Any) -> int | None:
@@ -428,8 +583,31 @@ def _as_int(value: Any) -> int | None:
     return None
 
 
+def _format_cents(cents: int) -> str:
+    """Format integer cents as a two-decimal amount without float rounding."""
+    sign = "-" if cents < 0 else ""
+    value = abs(cents)
+    return f"{sign}{value // 100:,}.{value % 100:02d}"
+
+
+def _fund_flow_amount(attrs: RelationAttrs | None) -> str:
+    """Currency + amount suffix for a fund-flow citation row.
+
+    A missing amount reads ``金额未填`` (never a guessed ``0.00``); a real zero
+    stays ``0.00``.  A missing/blank currency keeps the shared
+    ``unknown_currency`` convention and is labelled ``未标币种`` instead of
+    being assumed to be CNY.
+    """
+    amount_cents = None if attrs is None else attrs.amount_cents
+    raw_currency = None if attrs is None else attrs.currency
+    amount = "金额未填" if amount_cents is None else _format_cents(amount_cents)
+    code = _currency_key(raw_currency or "")
+    currency = "未标币种" if code == fund_flow.UNKNOWN_CURRENCY else code
+    return f"{currency} {amount}"
+
+
 def _format_source_location(page: int | None, locator: dict[str, Any]) -> str:
-    """Render deterministic human-readable source location across all supported formats."""
+    """将不同格式（页码、工作表/行、段落、表格单元格、起止行、多帧图）的定位渲染为确定性中文位置文本。"""
     if page:
         return f"第{page}页"
     if locator.get("sheet"):
@@ -470,6 +648,7 @@ def _csv_safe(value: str) -> str:
 
 
 def render_citation_table(table: ChartCitationTable, format: Literal["md", "csv"]) -> str:
+    """将图表引用附表渲染为防公式注入的 CSV 文本或转义安全的 Markdown 表格。"""
     data = [
         [str(row.index), row.assertion, row.evidence_number, row.evidence_name, row.location,
          row.proves, row.file_name, str(row.file_version_id or "")]
@@ -486,6 +665,7 @@ def render_citation_table(table: ChartCitationTable, format: Literal["md", "csv"
             writer.writerow([_csv_safe("人工例外"), _csv_safe(note)])
         return buffer.getvalue()
     def markdown_cell(value: str) -> str:
+        """对 Markdown 表格单元格中的反斜杠、管道符、反引号与方括号执行转义并折行。"""
         escaped = html.escape(value, quote=False).replace(chr(92), chr(92) * 2)
         for character in "|`[]":
             escaped = escaped.replace(character, chr(92) + character)

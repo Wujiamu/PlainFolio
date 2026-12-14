@@ -212,6 +212,36 @@ def test_identifier_outranks_number_and_entity_on_the_same_span():
     assert anchors[0]["candidate_source_refs"] == ["ev-identifier"]
 
 
+def test_same_span_in_two_materials_pairs_metadata_with_the_chosen_ref():
+    """One amount found in material A p.2 and material B p.7.
+
+    Both refs must survive, but the reported material/page must belong to the
+    same candidate the caller persists (the sorted-first ref, here ``a``), not
+    to whichever row happened to be read first.
+    """
+    text = "货款 100.00 元。"
+    anchors = extract_deterministic_anchors(
+        text,
+        [
+            {
+                "kind": "amount", "raw_text": "100.00", "source_ref": "b",
+                "material_id": "mat-a", "page_no": 2,
+            },
+            {
+                "kind": "amount", "raw_text": "100.00", "source_ref": "a",
+                "material_id": "mat-b", "page_no": 7,
+            },
+        ],
+        [],
+    )
+
+    assert len(anchors) == 1
+    anchor = anchors[0]
+    assert anchor["candidate_source_refs"] == ["a", "b"]
+    assert anchor["target_material_id"] == "mat-b"
+    assert anchor["page_no"] == 7
+
+
 def test_same_span_from_several_evidence_rows_merges_refs_and_keeps_first_metadata():
     text = "转账金额 500,000.00 元，收款方已确认。"
     anchors = extract_deterministic_anchors(

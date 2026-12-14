@@ -16,10 +16,8 @@ import { formatCents, currencyMismatchMessage, parseAmountToCents } from './mone
 import type {
   AmountCandidate, ClaimCategory, ClaimChangeRecord, ClaimCommand, ClaimGroup, ClaimItem,
   ClaimSnapshot, ClaimSource, ClaimWorkspaceSource, CommandResult, Currency,
-  PendingClaimChange,
+  PendingClaimChange, PendingClaimGroupChange,
 } from './types';
-
-type ApiItem = ClaimSnapshotOut['items'][number];
 
 interface Lookups {
   materials: Map<string, string>;
@@ -154,11 +152,31 @@ export async function mapClaimSnapshot(
   }
 
   const pending: PendingClaimChange[] = [];
+  const pendingGroups: PendingClaimGroupChange[] = [];
+  function groupFromDict(value: Record<string, unknown>): ClaimGroup {
+    return {
+      id: String(value.id ?? ''), case_id: String(value.case_id ?? api.case_id),
+      title: String(value.title ?? ''), currency: value.currency as Currency,
+      include_in_total: value.include_in_total === true, position: Number(value.position ?? 0),
+      note: typeof value.note === 'string' ? value.note : '', revision: Number(value.revision ?? 0),
+      removed_at: typeof value.removed_at === 'string' ? value.removed_at : null,
+    };
+  }
   for (const change of api.pending_changes) {
     for (const entry of change.diff) {
-      if (entry.target !== 'item') continue;
       const afterDict = entry.after;
       if (!afterDict) continue;
+      if (entry.target === 'group') {
+        const after = groupFromDict(afterDict);
+        const before = entry.before ? groupFromDict(entry.before) : null;
+        pendingGroups.push({
+          id: change.id, seq: change.seq,
+          command: change.command === 'add_group' ? 'add_group' : 'update_group',
+          created_at: change.created_at, group_id: after.id, group_title: before?.title ?? after.title,
+          before, after,
+        });
+        continue;
+      }
       const after = itemFromDict(afterDict);
       after.source = await resolve({
         segment_id: (afterDict.segment_id as string | null) ?? null,
@@ -198,7 +216,7 @@ export async function mapClaimSnapshot(
 
   return {
     case_id: api.case_id, case_title: '', seq: api.seq, groups, items,
-    pending_changes: pending, changes,
+    pending_changes: pending, pending_group_changes: pendingGroups, changes,
     group_subtotals: api.group_subtotals,
     totals_by_currency: api.totals_by_currency.map((total) => ({
       currency: total.currency as Currency,

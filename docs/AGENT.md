@@ -1,5 +1,7 @@
 # Agent 接入说明（CLI 与 MCP）
 
+适用基线为 `v0.1.1` + `0015_annotation_frame`，本机正式库已于 2026-12-05 应用。应用验证见 [测试报告](TEST_REPORT.md)。
+
 本工具为本地单用户案件工作台。Agent 通过两条通道调用同一业务服务：CLI（JSON 输出）与 MCP（stdio）。两条通道都不提供删除原件、执行任意 SQL 或覆盖恢复备份的能力。
 
 ## 前置
@@ -69,7 +71,8 @@ stdio 传输；stdout 仅协议数据，日志走 stderr。客户端配置示例
 
 进度工具（P3）：`get_progress`、`get_progress_rules`、`progress_add_node`、`progress_update_node`、`progress_set_active_stage`、`progress_move_node`、`progress_insert_fragment`、`progress_remove_node`、`progress_add_relation`、`progress_link_material`。**不提供确认与撤回**——Agent 的进度修改默认待确认，由承办人在网页确认或撤回。`progress_add_node` 必须带 `request_key`（幂等）。CLI 对应子命令：`progress`、`progress-rules`、`progress-add-node`、`progress-set-active-stage`、`progress-insert-fragment`。
 
-失败时返回结构化错误（`isError: true`，正文含错误码），不会把失败伪装成成功文本。
+- Agent 新建节点及插入进度模板都使用 `request_key`。同键同参重放返回原变更 ID，同键异参返回 `conflict`。分析复核由承办人在网页提交，旧 `review_analysis` 工具保留名称并返回 `forbidden`。
+- MCP 业务失败保留 `isError: true` 和 `code`、`message`、`details`。锁死模式的 `list_cases(limit=0)` 验证数据库连通后返回空结果。
 
 ## 按需裁剪工具集（模块开关）
 
@@ -177,3 +180,9 @@ CLI 用 `graph --case-id <UUID>`、`evidence-catalog --case-id <UUID>` 和 `clai
 - **配套外部 Skill 模板**：
   - [chart-substantive-review](skills/chart-substantive-review/SKILL.md)：约定 4 步实质复核 SOP，消费 `export-chart-audit-bundle` 检查文图字面/金额/日期一致性、证明力越界与口径自认预警，结论交承办人终审。
   - [nonstandard-table-script-sop](skills/nonstandard-table-script-sop/SKILL.md)：遇到多表头/非标银行流水时，约定外部 Agent 先读取前 20 行样本，编写使用 `Decimal` 转分的透明本地 Python 聚合脚本计算汇总与 `skipped_rows`，再经 `save-analysis` 留痕并按幂等键写入工作台待确认提案。
+
+## 0.1.1 复审后的工具契约
+
+- `list_review_links` 可传 `analysis_version_id` 或 `document_sha256`。向分析提交锚点时绑定当前版本，正文偏移按 Unicode 码点计算。
+- `add_matrix_proposition` 和 `upsert_matrix_cell` 提交待确认提案。更新已有格需提交读取时的 revision，待人工接受后计入正式矩阵。
+- `export-chart-audit-bundle` 支持按图层、币种、争议状态与逐项排除疑似关系过滤。CLI 传 `--layer ''`，MCP 传 `relation_kinds: []`，均表示隐藏常规图层。其他参数见 [接口契约](API.md)。

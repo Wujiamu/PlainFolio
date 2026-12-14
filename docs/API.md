@@ -1,6 +1,6 @@
 # 接口契约
 
-源码适用基线：`v0.1.1` + `0012_bbox_review_workbench`（本机正式库仍为 `0009_case_metadata`，待备份升级；完整路径与输入输出模型见 [openapi.json](openapi.json)）。Pydantic 定义为唯一类型来源：在项目根目录执行 `backend/.venv/bin/python scripts/generate_protocol.py`，再执行 `frontend/node_modules/.bin/openapi-typescript docs/openapi.json -o frontend/src/api/types.ts`。修改模型后两者均须重新生成，勿手工修改生成物。OpenAPI 包含路径、参数、输入输出与统一错误。
+适用基线为 `v0.1.1` + `0015_annotation_frame`，本机正式库已于 2026-12-05 应用。完整路径与输入输出模型见 [openapi.json](openapi.json)。Pydantic 定义为唯一类型来源：在项目根目录执行 `backend/.venv/bin/python scripts/generate_protocol.py`，再执行 `frontend/node_modules/.bin/openapi-typescript docs/openapi.json -o frontend/src/api/types.ts`。修改模型后两者均须重新生成，勿手工修改生成物。OpenAPI 包含路径、参数、输入输出与统一错误。
 
 前端消费方式的约束：`frontend/src/api/endpoints.ts` 只能写 `type X = Schemas['X']` 别名或直接引用 `Schemas['…']`，不得手写字段清单，也不得用匿名对象类型描述响应。手写一套类型等于允许后端加字段而前端静默漏读。
 
@@ -27,15 +27,16 @@
 | read_source | GET `/cases/{case_id}/sources/{source_ref}` |
 | get_original | GET `/cases/{case_id}/materials/{material_id}/original` |
 | get_job_status | GET `/cases/{case_id}/jobs/{job_id}` |
+| retry_job | POST `/cases/{case_id}/jobs/{job_id}/retry`，后续查询使用返回的 `job_id` |
 | get_index_status | GET `/cases/{case_id}/index-status` |
 | save_analysis | POST `/cases/{case_id}/analyses` |
 | review_analysis | POST `/cases/{case_id}/analyses/{analysis_id}/versions/{version_id}/review` |
 
 路径参数和非 GET JSON 请求模型中重复的 ID 必须相同；HTTP 实现必须在调用共享服务前拒绝不一致。GET 的非路径输入为查询参数。浏览器上传使用 multipart/form-data，`case_id`、`source_label`、`request_key`、重复的 `relative_paths` 与 `files` 逐项按顺序对应，数量必须一致；每个相对路径都须验证，不得视作服务器绝对路径。浏览器来源的 source_root 可为空，不伪造服务器路径。服务器导入仅接收允许目录内的 source_path。
 
-所有案件操作显式携带 case_id，分页 offset 从 0 起，列表 limit 默认 50、最大 200，检索默认 20、最大 100。read_source 的 context_chars 默认 200，范围 0–2000，按 Unicode 字符计，分别限定前、后上下文长度。source_ref 是不可变 Segment 的不透明 UUID；来源读取必须核对案件归属。scope 默认为 originals，working 仅指已登记且已解析的版本，analysis 单独标记。金额模式必须提供三位大写字母 currency（例如 CNY、USD），格式校验不声称验证 ISO 4217；未知币种不能当作 CNY。金额以 Decimal 表示并在 JSON 输出为字符串，不接受浮点金额。
+所有案件操作显式携带 case_id，分页 offset 从 0 起，列表 limit 默认 50、最大 200，检索默认 20、最大 100。read_source 的 context_chars 默认 200，范围 0–2000，按 Unicode 字符计，分别限定前、后上下文长度。source_ref 是不可变 Segment 的不透明 UUID；来源读取必须核对案件归属。scope 默认为 originals，working 仅指已登记且已解析的版本，analysis 单独标记。金额模式必须提供三位大写字母 currency（例如 CNY、USD），格式校验不声称验证 ISO 4217；未知币种不能当作 CNY。金额以 Decimal 表示并在 JSON 输出为字符串。支持显式负号与全角写法。检索词声明的币种须与所选币种一致。
 
-新分析版本 review_status 默认为 pending，另有 approved、rejected；状态不证明观点真实性。更新 analysis 必须同时提交 analysis_id 与 expected_revision；审核不修改正文。UUID 在 JSON 中为字符串。服务必须返回统一 `{code, message, details, request_id}`；详见 `errors.py` 的状态码映射。CLI 输出 JSON，失败返回非零；MCP 返回结构化错误。
+新分析版本的 `review_status` 默认是 `pending`。详情返回同一读取快照中的审核状态与分析 `revision`。网页审核使用该修订号，正文保留。CLI 和 MCP 保留旧分析审核命令名以返回 `forbidden` 并提示前往网页。HTTP 错误返回 `{code, message, details, request_id}`，CLI 与 MCP 保留 `{code, message, details}`。
 
 ## 后续流程路由
 
@@ -88,7 +89,7 @@ Dashboard 按最近一项未完成期限的到期日排序，无未完成期限�
 | progress_accept_all | POST `/cases/{case_id}/progress/changes/accept-all`（仅人工） |
 | progress_revert_change | POST `/cases/{case_id}/progress/changes/{change_id}/revert`（仅人工） |
 
-所有写命令返回完整快照；冲突返回 `conflict`/409，客户端保留草稿并重读。actor 由入口固定：HTTP＝human/local-web，MCP＝agent/mcp，CLI＝agent/cli，调用方不能自报。Agent 写命令进入待确认（review_state=pending），且必须带 request_key（幂等重放不新增变更与序号）；确认与撤回不在 Agent 白名单，MCP/CLI 不暴露这两个工具。撤回是一条新的反向命令，仅当受影响节点此后未再变化时允许，否则 `conflict` 由人工处理；已确认的变更也可撤回。建案同事务实例化默认片段（K14），旧案由 `scripts/lwb migrate` 后的 backfill 补齐（幂等）。结案归档是案件级操作，不是进度节点。
+所有写命令返回完整快照；冲突返回 `conflict`/409，客户端保留草稿并重读。actor 由入口固定：HTTP＝human/local-web，MCP＝agent/mcp，CLI＝agent/cli，调用方不能自报。Agent 写命令进入待确认（review_state=pending）。新建节点和插入模板须带 request_key，同键同参重放返回原变更 ID。确认与撤回由承办人在网页处理。期限相关变更若与其他待确认提案交叠，应核对后提交同一确认批次。撤回是一条新的反向命令，仅当受影响节点此后未再变化时允许，否则 `conflict` 由人工处理；已确认的变更也可撤回。建案同事务实例化默认片段（K14），旧案由 `scripts/lwb migrate` 后的 backfill 补齐（幂等）。结案归档是案件级操作，不是进度节点。
 
 ## 结案归档与工时（P2，迁移 0006）
 
@@ -144,3 +145,10 @@ Dashboard 按最近一项未完成期限的到期日排序，无未完成期限�
 - **阶段核查清单、到期预警与费率/CSV 导出（`0010`）**：`GET /dashboard/alerts`、`GET /cases/{case_id}/alerts`、`GET /cases/{case_id}/checklists`、`POST /cases/{case_id}/checklists/init`、`PATCH /cases/{case_id}/checklists/{checklist_id}/items/{item_id}`、`POST .../remove`、`GET/POST /time/rates`、`GET /cases/{case_id}/time/export`
 - **四轨事实时间线、覆盖矩阵、争点树与敞口情景（`0011`）**：`GET/POST /cases/{case_id}/fact-events`（及 `PATCH`/remove）、`GET /cases/{case_id}/evidence-matrix`（及 `/export`、`/propositions`、`/cells`、`/cells/{cell_id}/remove`）、`GET /cases/{case_id}/disputes`（及 `/nodes` CRUD 与人工 `/review`）、`GET /cases/{case_id}/claims/exposure`、`POST /cases/{case_id}/claims/scenarios`
 - **红框摘录、单向覆盖度底稿与分屏核对台（`0012`）**：`GET /cases/{case_id}/file-versions/{file_version_id}/boxed-excerpt`（`boxed` PNG 导出）、`GET /cases/{case_id}/analyses/{analysis_id}/versions/{version_id}/coverage`（**仅 HTTP 人工端可读**）、`GET/POST /cases/{case_id}/review-links`（及 `/scan`、`PATCH /{link_id}`、`POST /{link_id}/remove`）
+
+## 0.1.1 复审后的接口约定
+
+- `GET /cases/{case_id}/review-links` 支持按 `analysis_version_id` 或 `document_sha256` 读取。已保存分析只扫描当前版本的不可变正文，历史版本记录可以调阅。
+- `POST /cases/{case_id}/evidence-matrix/proposals/{proposal_id}/accept` 与 `/reject` 供人工审核提案。缺口统计与导出读取正式矩阵。更新已有格需提交 `expected_revision`，省略备注或出处表示保留原值。
+- 框选标注和带框摘录的 PDF `page` 从 1 起，图片 `frame` 从 0 起，两者互斥。省略图片帧号时使用首帧。
+- `GET /cases/{case_id}/charts/audit-bundle` 支持 `relation_kinds`、`currency`、`include_disputed` 和 `excluded_suspected`，与预检和引证使用同一投影规则。查询 `relation_kinds=` 表示隐藏常规图层，可再开启争议与待查关系。

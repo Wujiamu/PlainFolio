@@ -4,9 +4,10 @@ from __future__ import annotations
 import threading
 import uuid
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import audit, models
@@ -15,48 +16,86 @@ from .errors import ErrorCode, WorkbenchError
 from .schemas import CoverageItemOut, CoverageLedgerOut
 
 _LOCK = threading.Lock()
-# case_id -> file_version_id -> set of pages read (-1 sentinel = full read)
-_READ_LOG: dict[uuid.UUID, dict[uuid.UUID, set[int]]] = {}
-FULL_SENTINEL = -1
+# A fragment-producing unit status: these are the units a full read must cover.
+_TEXT_UNIT_STATUSES = ("extracted", "ocr_done")
+
+
+@dataclass
+class ReadTrace:
+    """What one MCP session actually read from a single file version.
+
+    ``segments`` are the immutable fragments returned *in full* by
+    ``read_source`` / ``search_case``.  ``pages`` only holds pages an explicit
+    page-only read named; there is no implicit "page 1".  A trace is evidence,
+    not a verdict: the ledger decides coverage against the version's *active*
+    parse run, so reads left over from an older run cannot inflate the current
+    one.
+    """
+
+    segments: set[uuid.UUID] = field(default_factory=set)
+    pages: set[int] = field(default_factory=set)
+    full: bool = False
+
+
+# case_id -> file_version_id -> observed reads (process-local, never persisted
+# outside the ledger itself; a failure restores the snapshot).
+_READ_LOG: dict[uuid.UUID, dict[uuid.UUID, ReadTrace]] = {}
 
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _has_reads(trace: ReadTrace) -> bool:
+    return bool(trace.segments or trace.pages or trace.full)
+
+
 def record_read(
     case_id: uuid.UUID,
     file_version_id: uuid.UUID,
     *,
+    segment_id: uuid.UUID | None = None,
     page: int | None = None,
     full: bool = False,
 ) -> None:
-    """Record an objective file-version/page read by the MCP agent."""
+    """Record an objective file-version/page read by the MCP agent.
+
+    A read is identified by the fragment it returned in full.  A page is only
+    recorded when the caller actually supplied one: inventing "page 1" for an
+    unlocated paragraph would claim a page nobody read.
+    """
     with _LOCK:
         per_case = _READ_LOG.setdefault(case_id, {})
-        pages = per_case.setdefault(file_version_id, set())
+        trace = per_case.setdefault(file_version_id, ReadTrace())
+        if segment_id is not None:
+            trace.segments.add(segment_id)
+        if isinstance(page, int) and not isinstance(page, bool) and page >= 1:
+            trace.pages.add(page)
         if full:
-            pages.add(FULL_SENTINEL)
-        elif page is not None and not isinstance(page, bool) and page >= 1:
-            pages.add(page)
-        else:
-            pages.add(1)
+            trace.full = True
 
 
-def consume_reads(case_id: uuid.UUID) -> dict[uuid.UUID, set[int]]:
-    """Snapshot and reset tracked reads for ``case_id`` when binding to an analysis version."""
+def consume_reads(case_id: uuid.UUID) -> dict[uuid.UUID, ReadTrace]:
+    """Snapshot and reset tracked reads for ``case_id`` when binding to a version."""
     with _LOCK:
         raw = _READ_LOG.pop(case_id, {})
-        return {fv: set(pages) for fv, pages in raw.items()}
+        return {
+            fv: ReadTrace(set(trace.segments), set(trace.pages), trace.full)
+            for fv, trace in raw.items()
+        }
 
 
-def _restore_reads(case_id: uuid.UUID, snapshot: Mapping[uuid.UUID, set[int]]) -> None:
+def restore_reads(case_id: uuid.UUID, snapshot: Mapping[uuid.UUID, ReadTrace]) -> None:
+    """Merge a snapshot back after a failed save so no observation is lost."""
     if not snapshot:
         return
     with _LOCK:
         per_case = _READ_LOG.setdefault(case_id, {})
-        for fv_id, pages in snapshot.items():
-            per_case.setdefault(fv_id, set()).update(pages)
+        for fv_id, trace in snapshot.items():
+            current = per_case.setdefault(fv_id, ReadTrace())
+            current.segments.update(trace.segments)
+            current.pages.update(trace.pages)
+            current.full = current.full or trace.full
 
 
 def clear_reads(case_id: uuid.UUID | None = None) -> None:
@@ -67,11 +106,64 @@ def clear_reads(case_id: uuid.UUID | None = None) -> None:
             _READ_LOG.pop(case_id, None)
 
 
+def _locator_page(locator: Mapping | None) -> int | None:
+    page = (locator or {}).get("page")
+    if isinstance(page, int) and not isinstance(page, bool) and page >= 1:
+        return page
+    return None
+
+
+def _read_state(
+    run: models.ParseRun | None,
+    trace: ReadTrace,
+    units: list[tuple[uuid.UUID, str]],
+    segments: list[tuple[uuid.UUID, uuid.UUID, Mapping]],
+) -> tuple[str, list[int], int | None]:
+    """Resolve one version's scope from its active run and the observed reads.
+
+    Full requires a *complete* parse run whose every text-bearing unit is
+    covered; a partial run can never be reported as full.  Page numbers come
+    from the locators of the covered fragments, so a paragraph without a page
+    counts as a unit and never fabricates one.
+    """
+    if run is None:
+        return "parse_error", [], None
+    if run.status in ("failed", "unsupported"):
+        return "parse_error", [], (len(units) if units else None)
+
+    segments_by_unit: dict[uuid.UUID, set[uuid.UUID]] = {}
+    pages_by_unit: dict[uuid.UUID, set[int]] = {}
+    for segment_id, unit_id, locator in segments:
+        segments_by_unit.setdefault(unit_id, set()).add(segment_id)
+        page = _locator_page(locator)
+        if page is not None:
+            pages_by_unit.setdefault(unit_id, set()).add(page)
+
+    read_segments = trace.segments & {segment_id for segment_id, _unit, _loc in segments}
+    covered_units = {
+        unit_id for unit_id, unit_segments in segments_by_unit.items()
+        if unit_segments and unit_segments <= trace.segments
+    }
+    effective_units = {unit_id for unit_id, status in units if status in _TEXT_UNIT_STATUSES}
+
+    pages = set(trace.pages)
+    for unit_id in covered_units:
+        pages |= pages_by_unit.get(unit_id, set())
+
+    total_pages = len(units) if units else None
+    fully_read = bool(effective_units) and effective_units <= covered_units
+    if run.status == "complete" and (trace.full or fully_read):
+        return "full", sorted(pages), total_pages
+    if read_segments or trace.pages or trace.full:
+        return "partial", sorted(pages), total_pages
+    return "unread", sorted(pages), total_pages
+
+
 def _ledger_out(
     case_id: uuid.UUID,
     version_id: uuid.UUID,
     ledger: models.AnalysisCoverageLedger | None,
-    items: list[tuple[models.AnalysisCoverageItem, str]],
+    items: list[tuple[models.AnalysisCoverageItem, str, str | None]],
 ) -> CoverageLedgerOut:
     item_outs = [
         CoverageItemOut(
@@ -79,11 +171,12 @@ def _ledger_out(
             material_id=row.material_id,
             material_title=title,
             file_version_id=row.file_version_id,
+            file_version_kind=kind,  # type: ignore[arg-type]
             read_scope=row.read_scope,  # type: ignore[arg-type]
             pages_read=list(row.pages_read or []),
             total_pages=row.total_pages,
         )
-        for row, title in items
+        for row, title, kind in items
     ]
     return CoverageLedgerOut(
         ledger_id=ledger.id if ledger else None,
@@ -105,11 +198,14 @@ def record_ledger_for_version(
     case_id: uuid.UUID,
     analysis_version_id: uuid.UUID,
     actor: str = "agent",
-    observed_reads: Mapping[uuid.UUID, set[int]] | None = None,
+    observed_reads: Mapping[uuid.UUID, ReadTrace] | None = None,
+    commit: bool = True,
 ) -> CoverageLedgerOut:
     """Persist an objective reading coverage ledger for ``analysis_version_id``.
 
     Strictly one-way isolated: never writes to ``materials`` or ``file_versions``.
+    ``commit=False`` leaves the transaction open so the caller can commit the
+    ledger together with the analysis version it describes.
     """
     begin_write(session)
     reads = dict(observed_reads) if observed_reads is not None else consume_reads(case_id)
@@ -121,38 +217,40 @@ def record_ledger_for_version(
                 .order_by(models.Material.created_at.asc(), models.Material.id.asc())
             ).scalars().all()
         )
-
-        # 最新 file_version（优先 original_file_version_id）
-        all_versions = list(
+        versions = list(
             session.execute(
                 select(models.FileVersion)
                 .where(models.FileVersion.case_id == case_id)
-                .order_by(models.FileVersion.created_at.desc())
+                .order_by(models.FileVersion.created_at.asc(), models.FileVersion.id.asc())
             ).scalars().all()
         )
-        fv_by_id = {fv.id: fv for fv in all_versions}
-        latest_fv_by_mat: dict[uuid.UUID, models.FileVersion] = {}
-        for fv in all_versions:
-            latest_fv_by_mat.setdefault(fv.material_id, fv)
+        fv_by_id = {fv.id: fv for fv in versions}
+        latest_by_mat: dict[uuid.UUID, models.FileVersion] = {}
+        versions_by_mat: dict[uuid.UUID, list[models.FileVersion]] = {}
+        for fv in versions:
+            latest_by_mat[fv.material_id] = fv  # ascending order -> newest wins
+            versions_by_mat.setdefault(fv.material_id, []).append(fv)
 
-        run_ids = [
-            fv.active_parse_run_id
-            for fv in all_versions
-            if fv.active_parse_run_id is not None
-        ]
+        run_ids = [fv.active_parse_run_id for fv in versions if fv.active_parse_run_id]
         runs_by_id: dict[uuid.UUID, models.ParseRun] = {}
-        unit_counts: dict[uuid.UUID, int] = {}
+        units_by_run: dict[uuid.UUID, list[tuple[uuid.UUID, str]]] = {}
+        segments_by_run: dict[uuid.UUID, list[tuple[uuid.UUID, uuid.UUID, Mapping]]] = {}
         if run_ids:
             for run in session.execute(
                 select(models.ParseRun).where(models.ParseRun.id.in_(run_ids))
             ).scalars().all():
                 runs_by_id[run.id] = run
-            for run_id, cnt in session.execute(
-                select(models.ParseUnit.parse_run_id, func.count(models.ParseUnit.id))
+            for run_id, unit_id, status in session.execute(
+                select(models.ParseUnit.parse_run_id, models.ParseUnit.id, models.ParseUnit.status)
                 .where(models.ParseUnit.parse_run_id.in_(run_ids))
-                .group_by(models.ParseUnit.parse_run_id)
             ).all():
-                unit_counts[run_id] = int(cnt)
+                units_by_run.setdefault(run_id, []).append((unit_id, status))
+            for run_id, segment_id, unit_id, locator in session.execute(
+                select(models.Segment.parse_run_id, models.Segment.id,
+                       models.Segment.parse_unit_id, models.Segment.locator)
+                .where(models.Segment.parse_run_id.in_(run_ids))
+            ).all():
+                segments_by_run.setdefault(run_id, []).append((segment_id, unit_id, locator))
 
         ledger = models.AnalysisCoverageLedger(
             id=uuid.uuid4(),
@@ -164,45 +262,45 @@ def record_ledger_for_version(
         session.add(ledger)
         session.flush()
 
-        created_pairs: list[tuple[models.AnalysisCoverageItem, str]] = []
+        created_pairs: list[tuple[models.AnalysisCoverageItem, str, str | None]] = []
         for mat in materials:
-            fv = (
+            baseline = (
                 fv_by_id.get(mat.original_file_version_id)
                 if mat.original_file_version_id
-                else latest_fv_by_mat.get(mat.id)
+                else latest_by_mat.get(mat.id)
             )
-            fv_id = fv.id if fv else None
-            run = runs_by_id.get(fv.active_parse_run_id) if fv and fv.active_parse_run_id else None
-            total_pages = unit_counts.get(run.id) if run else None
+            candidates: list[models.FileVersion | None] = [baseline]
+            # A read working/registered version is listed as its own row; the
+            # unread baseline stays visible instead of being replaced by it.
+            for fv in versions_by_mat.get(mat.id, []):
+                if baseline is not None and fv.id == baseline.id:
+                    continue
+                trace = reads.get(fv.id)
+                if trace is not None and _has_reads(trace):
+                    candidates.append(fv)
 
-            read_pages_raw = set(reads.get(fv_id, set())) if fv_id else set()
-            pages_list = sorted(p for p in read_pages_raw if p > 0)
-
-            if run is None or run.status in ("failed", "unsupported"):
-                scope = "parse_error"
-            elif read_pages_raw and (
-                FULL_SENTINEL in read_pages_raw
-                or (total_pages is not None and total_pages > 0 and len(pages_list) >= total_pages)
-            ):
-                scope = "full"
-            elif read_pages_raw:
-                scope = "partial"
-            else:
-                scope = "unread"
-
-            item = models.AnalysisCoverageItem(
-                id=uuid.uuid4(),
-                case_id=case_id,
-                ledger_id=ledger.id,
-                material_id=mat.id,
-                file_version_id=fv_id,
-                read_scope=scope,
-                pages_read=pages_list,
-                total_pages=total_pages,
-                created_at=_now(),
-            )
-            session.add(item)
-            created_pairs.append((item, mat.display_name))
+            for fv in candidates:
+                fv_id = fv.id if fv else None
+                run = runs_by_id.get(fv.active_parse_run_id) if fv and fv.active_parse_run_id else None
+                trace = reads.get(fv_id, ReadTrace()) if fv_id else ReadTrace()
+                scope, pages, total_pages = _read_state(
+                    run, trace,
+                    units_by_run.get(run.id, []) if run else [],
+                    segments_by_run.get(run.id, []) if run else [],
+                )
+                item = models.AnalysisCoverageItem(
+                    id=uuid.uuid4(),
+                    case_id=case_id,
+                    ledger_id=ledger.id,
+                    material_id=mat.id,
+                    file_version_id=fv_id,
+                    read_scope=scope,
+                    pages_read=pages,
+                    total_pages=total_pages,
+                    created_at=_now(),
+                )
+                session.add(item)
+                created_pairs.append((item, mat.display_name, fv.kind if fv else None))
 
         session.flush()
         audit.record(
@@ -212,10 +310,13 @@ def record_ledger_for_version(
             target_id=ledger.id,
             case_id=case_id,
         )
-        session.commit()
+        if commit:
+            session.commit()
+        else:
+            session.flush()
     except Exception:
         if observed_reads is None:
-            _restore_reads(case_id, reads)
+            restore_reads(case_id, reads)
         raise
     return _ledger_out(case_id, analysis_version_id, ledger, created_pairs)
 
@@ -243,12 +344,18 @@ def get_ledger_for_version(
         return _ledger_out(case_id, version_id, None, [])
 
     rows = session.execute(
-        select(models.AnalysisCoverageItem, models.Material.display_name)
+        select(models.AnalysisCoverageItem, models.Material.display_name,
+               models.FileVersion.kind)
         .join(models.Material, models.Material.id == models.AnalysisCoverageItem.material_id)
+        .outerjoin(models.FileVersion,
+                   models.FileVersion.id == models.AnalysisCoverageItem.file_version_id)
         .where(
             models.AnalysisCoverageItem.case_id == case_id,
             models.AnalysisCoverageItem.ledger_id == ledger.id,
         )
-        .order_by(models.Material.created_at.asc(), models.AnalysisCoverageItem.id.asc())
+        .order_by(models.Material.created_at.asc(),
+                  models.AnalysisCoverageItem.created_at.asc(),
+                  models.AnalysisCoverageItem.id.asc())
     ).all()
-    return _ledger_out(case_id, version_id, ledger, [(r, title) for r, title in rows])
+    return _ledger_out(case_id, version_id, ledger,
+                       [(row, title, kind) for row, title, kind in rows])

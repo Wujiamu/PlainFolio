@@ -1,5 +1,6 @@
 """Generate the frozen OpenAPI contract from Pydantic models, without running an API."""
 import json
+import tomllib
 from pathlib import Path
 
 from pydantic.json_schema import models_json_schema
@@ -7,6 +8,10 @@ from legal_workbench import chart_export, graph_assist, schemas, table_graph_imp
 from legal_workbench.errors import ErrorResponse
 
 ROOT = Path(__file__).resolve().parents[1]
+# 版本单一来源：后端包版本（backend/pyproject.toml 的 project.version）。
+PACKAGE_VERSION = tomllib.loads(
+    (ROOT / 'backend' / 'pyproject.toml').read_text(encoding='utf-8')
+)['project']['version']
 # operation, HTTP method, path, input, output
 OPERATIONS = [
     ('create_case', 'post', '/api/v1/cases', 'CreateCaseInput', 'CreateCaseOutput'),
@@ -198,6 +203,9 @@ OPERATIONS = [
     ('add_matrix_proposition', 'post', '/api/v1/cases/{case_id}/evidence-matrix/propositions', 'AddMatrixPropositionInput', 'EvidenceMatrixOutput'),
     ('upsert_matrix_cell', 'post', '/api/v1/cases/{case_id}/evidence-matrix/cells', 'UpsertMatrixCellInput', 'EvidenceMatrixOutput'),
     ('remove_matrix_cell', 'post', '/api/v1/cases/{case_id}/evidence-matrix/cells/{cell_id}/remove', 'RemoveMatrixCellInput', 'EvidenceMatrixOutput'),
+    # Agent 矩阵提案的人工复核入口（0014）；提出入口只存在于 MCP。
+    ('accept_matrix_proposal', 'post', '/api/v1/cases/{case_id}/evidence-matrix/proposals/{proposal_id}/accept', 'MatrixProposalIdInput', 'EvidenceMatrixOutput'),
+    ('reject_matrix_proposal', 'post', '/api/v1/cases/{case_id}/evidence-matrix/proposals/{proposal_id}/reject', 'MatrixProposalIdInput', 'EvidenceMatrixOutput'),
     # 争点攻防树与风险敞口情景（Wave 3B: TP-3.7 / TP-3.8B）。
     ('get_claim_exposure', 'get', '/api/v1/cases/{case_id}/claims/exposure', 'CaseInput', 'ClaimExposureOutput'),
     ('save_claim_scenario', 'post', '/api/v1/cases/{case_id}/claims/scenarios', 'SaveClaimScenarioInput', 'ClaimExposureOutput'),
@@ -236,7 +244,7 @@ BINARY_RESPONSE = {'preview_file_version', 'preview_pdf_page', 'export_boxed_exc
                    'export_evidence_bundle', 'export_case_time', 'export_evidence_matrix'}
 _, schema = models_json_schema([(model, 'serialization') for model in models] + [(model, 'validation') for model in models], ref_template='#/components/schemas/{model}')
 components = schema['$defs']
-doc = {'openapi': '3.1.0', 'info': {'title': 'Legal Workbench API contract', 'version': '0.1.0'}, 'paths': {}, 'components': {'schemas': components}}
+doc = {'openapi': '3.1.0', 'info': {'title': 'Legal Workbench API contract', 'version': PACKAGE_VERSION}, 'paths': {}, 'components': {'schemas': components}}
 for operation, method, path, input_name, output_name in OPERATIONS:
     model = contract(input_name)
     # Models are output in both modes: choose mode-specific names where they differ.

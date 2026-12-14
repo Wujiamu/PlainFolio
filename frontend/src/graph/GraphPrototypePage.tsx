@@ -11,7 +11,6 @@ import { Link } from 'react-router';
 import { GraphWorkspace } from './GraphWorkspace';
 import { buildGraphFixture, FIXTURE_CASE_ID } from './fixtures';
 import { createMemoryGraphSource } from './memorySource';
-import { credibilityRule, defaultRules } from './rules';
 import { useGraphWorkspace } from './useGraphWorkspace';
 import { undoShortcutLabel } from '../ui/shortcuts';
 import './graph.css';
@@ -129,9 +128,4 @@ export default function GraphPrototypePage() {
       </>}
     />
   );
-}
-
-/** 供测试与调试：当前规则的四档线型。 */
-export function prototypeCredibilityRules() {
-  return defaultRules.credibility.map((rule) => credibilityRule(defaultRules, rule.value));
 }

@@ -589,3 +589,64 @@ def test_graph_templates_list_and_idempotent_apply(db, client):
     second = client.post(f"/api/v1/cases/{case_id}/graphs/{graph_id}/apply-template", json=payload)
     assert second.status_code == 200, second.text
     assert len(second.json()["entities"]) == 4
+
+
+# 与前端 layout.ts / 后端 apply_template 常量一致：节点卡片 188x108。
+_NODE_W, _NODE_H = 188.0, 108.0
+
+
+def _node_rects(ws, graph_id):
+    """ws 是 JSON 响应，graph_id 是 UUID：必须比 str，否则永远匹配不到。"""
+    return [(node["entity_id"], node["x"], node["y"]) for node in ws["nodes"]
+            if node["graph_id"] == str(graph_id)]
+
+
+def _overlaps(a, b):
+    ax, ay = a[1], a[2]
+    bx, by = b[1], b[2]
+    return (ax < bx + _NODE_W and bx < ax + _NODE_W
+            and ay < by + _NODE_H and by < ay + _NODE_H)
+
+
+def test_graph_template_second_skeleton_does_not_overlap_existing_layout(db, client):
+    """非空图再套第二份骨架：新占位节点整体落在原图可视边界之外，既有布局不动。"""
+    case = build_graph_case(db)
+    case_id = case["case_id"]
+    graph_id = graph.create_graph(
+        db, CreateGraphInput(case_id=case_id, title="主图"), actor="human", entry="local-web"
+    ).graphs[0].id
+    db.rollback()
+
+    def _apply(key, request_key):
+        res = client.post(f"/api/v1/cases/{case_id}/graphs/{graph_id}/apply-template", json={
+            "case_id": str(case_id), "graph_id": str(graph_id),
+            "template_key": key, "request_key": request_key,
+        })
+        assert res.status_code == 200, res.text
+        return res.json()
+
+    first = _apply("private_lending_guarantee", "tpl-a")
+    first_nodes = _node_rects(first, graph_id)
+    assert len(first_nodes) == 4
+    # 空图仍使用固定默认构图，未被偏移逻辑改写。
+    assert {(x, y) for _, x, y in first_nodes} == {
+        (120.0, 120.0), (440.0, 120.0), (120.0, 320.0), (440.0, 320.0)}
+
+    second = _apply("construction_subcontract", "tpl-b")
+    second_nodes = _node_rects(second, graph_id)
+    assert len(second_nodes) == 8
+    new_nodes = [node for node in second_nodes
+                 if node[0] not in {item[0] for item in first_nodes}]
+    assert len(new_nodes) == 4
+    for new in new_nodes:
+        for old in first_nodes:
+            assert not _overlaps(new, old), (new, old)
+    # 既有节点坐标原样保留，不被第二次套用移动。
+    for node in first_nodes:
+        assert node in second_nodes
+
+    # 第二份骨架的回放幂等：不再新增实体/节点，也不写第二条 apply_template。
+    replay = _apply("construction_subcontract", "tpl-b")
+    assert len(replay["entities"]) == 8
+    assert len(_node_rects(replay, graph_id)) == 8
+    assert len([c for c in replay["changes"] if c["command"] == "apply_template"]) == 2

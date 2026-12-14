@@ -7,6 +7,8 @@ import type {
   ChecklistTemplateOut,
   StageChecklistOut,
 } from '../api/endpoints';
+import { isModuleEnabled, useEnabledModules } from '../modules';
+import type { ProgressNode } from '../progress/types';
 
 const STATUS_LABEL: Record<ChecklistItemStatus, string> = {
   pending: '待准备',
@@ -32,22 +34,52 @@ export function StageChecklistPanel({
   readOnly,
   activeStageTitle,
   materials: propMaterials = [],
+  materialsTotal = 0,
+  materialsLoading = false,
+  materialsError = '',
+  onLoadMoreMaterials,
+  nodes = [],
+  selectedNodeId = null,
 }: {
   caseId: string;
   readOnly: boolean;
   activeStageTitle?: string;
   materials?: { id: string; title: string }[];
+  /** 关联材料分页：复用进度页已有的分页加载，不在这里只取首 200。 */
+  materialsTotal?: number;
+  materialsLoading?: boolean;
+  materialsError?: string;
+  onLoadMoreMaterials?: () => void;
+  /** 进度节点只作期限来源：只有带 date_end / date_start 的活动节点可选。 */
+  nodes?: ProgressNode[];
+  /** 进度页当前明确选中的节点；只接受这一显式值，不按标题猜测。 */
+  selectedNodeId?: string | null;
 }) {
   const [checklists, setChecklists] = useState<StageChecklistOut[]>([]);
   const [templates, setTemplates] = useState<ChecklistTemplateOut[]>([]);
   const [alerts, setAlerts] = useState<ChecklistAlertOut[]>([]);
   const [stageKey, setStageKey] = useState('');
+  const [nodeId, setNodeId] = useState('');
   const [dueDate, setDueDate] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // 清单与告警同属 progress 功能面：模块关闭时不发必然 404 的请求。
+  const enabledModules = useEnabledModules();
+  const progressEnabled = isModuleEnabled(enabledModules, 'progress');
+  const datedNodes = nodes.filter(
+    (node) => node.removed_at === null && (node.date_end || node.date_start),
+  );
+
+  // 带入进度页已明确选中的节点；若它没有日期则保持不选，绝不退化成按标题匹配。
+  useEffect(() => {
+    if (!selectedNodeId) return;
+    setNodeId((prev: string) => (datedNodes.some((node) => node.id === selectedNodeId)
+      ? selectedNodeId
+      : prev));
+  }, [selectedNodeId, nodes]);
 
   const load = useCallback(async (signal?: AbortSignal) => {
-    if (!checklistsApi?.list) return;
+    if (!progressEnabled || !checklistsApi?.list) return;
     setError('');
     try {
       const [clData, alertData] = await Promise.all([
@@ -72,7 +104,7 @@ export function StageChecklistPanel({
     } catch (cause) {
       if (!signal?.aborted) setError(describeError(cause));
     }
-  }, [caseId, activeStageTitle]);
+  }, [caseId, activeStageTitle, progressEnabled]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -87,6 +119,7 @@ export function StageChecklistPanel({
     try {
       await checklistsApi.init(caseId, {
         stage_key: stageKey,
+        progress_node_id: nodeId || null,
         due_date: dueDate || null,
       });
       setDueDate('');
@@ -157,6 +190,8 @@ export function StageChecklistPanel({
     }
   }
 
+  if (!progressEnabled) return null;
+
   if (templates.length === 0 && checklists.length === 0 && !error) {
     return null;
   }
@@ -193,7 +228,22 @@ export function StageChecklistPanel({
             ))}
           </select>
         </label>
-        <label htmlFor="checklist-due">期限（可选）
+        <label htmlFor="checklist-node">关联进度节点
+          <select
+            id="checklist-node"
+            value={nodeId}
+            disabled={readOnly || busy}
+            onChange={(event) => setNodeId(event.target.value)}
+          >
+            <option value="">不关联节点</option>
+            {datedNodes.map((node) => (
+              <option key={node.id} value={node.id}>
+                {node.title}（期限 {node.date_end ?? node.date_start}）
+              </option>
+            ))}
+          </select>
+        </label>
+        <label htmlFor="checklist-due">期限（可选，优先于节点日期）
           <input
             id="checklist-due"
             type="date"
@@ -275,6 +325,17 @@ export function StageChecklistPanel({
           ))}
         </div>
       )}
+      {materialsError ? (
+        <p className="muted" role="alert">材料清单读取失败：{materialsError}
+          <button type="button" disabled={materialsLoading || !onLoadMoreMaterials}
+            onClick={() => onLoadMoreMaterials?.()}>重试</button>
+        </p>
+      ) : propMaterials.length < materialsTotal ? (
+        <p className="muted">关联材料已显示 {propMaterials.length} / {materialsTotal} 项。
+          <button type="button" disabled={materialsLoading || !onLoadMoreMaterials}
+            onClick={() => onLoadMoreMaterials?.()}>加载更多</button>
+        </p>
+      ) : null}
     </section>
   );
 }

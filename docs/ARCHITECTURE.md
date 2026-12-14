@@ -1,6 +1,6 @@
 # 架构
 
-源码最新基线为 `v0.1.1` + `0012_bbox_review_workbench`（本机正式库仍为 `v0.1.0` + `0009_case_metadata`，升级需先备份再迁移；Wave 1–4 演进记录见 [20261202 变更单](archive/changes/20261202-v0.1.1-全量演进与任务包.md)）。应用与验收状态见 [后续步骤总台](NEXT_STEPS.md)。
+适用基线为 `v0.1.1` + `0015_annotation_frame`，本机正式库与源码已于 2026-12-05 对齐。Wave 1–4 演进见 [20261202 变更单](archive/changes/20261202-v0.1.1-全量演进与任务包.md)，应用与验收状态见 [后续步骤总台](NEXT_STEPS.md)。
 
 本地、单用户、离线的案件材料工作台。一个 PostgreSQL 18 实例、一个 Python 服务进程、一个单 worker、一个静态前端；没有容器、云服务、遥测或外部 SaaS。
 
@@ -38,8 +38,8 @@
 | `evidence_catalog.py` | 证据目录分组、条目与材料页码绑定，合规导入、复核、现行编号解析 |
 | `dossier_export.py` | 自动装卷的工作台适配层：共享锁内取案件/证据目录/存储快照并 `rollback` 释放锁，再以 `Storage.verify` + `managed_path` 作为 `path_resolver` 调用零数据库独立包 `plainfolio_dossier.build_dossier`，产出双场景证据卷宗 ZIP（`00_证据合订卷宗.pdf`、`01_证据目录.docx/.csv`、`02_分项证据材料/*`）；排版内核在 `packages/plainfolio-dossier` |
 | `claims.py` | 诉请金额分组、项目及同案出处，按币种汇总整数分和抵扣，记录可复核变更；风险敞口情景区间计算（`claim_scenarios.py`） |
-| `checklists.py` / `facts_timeline.py` / `evidence_matrix.py` / `dispute_tree.py` | 阶段到期前 7/3/0 天文件核查清单；合同/资金/沟通/程序四轨事实时间线；证据—待证事实二维覆盖矩阵与缺口预警；争点—要件攻防树 |
-| `coverage_ledger.py` / `review_workbench.py` / `review_anchors.py` | P1/P3 **单向隔离阅卷覆盖度底稿**（记录 MCP 只读轨迹并按 `analysis_version_id` 固化，绝不回写 `materials`/`file_versions`，MCP 零读取暴露）；左右分屏文件核对工作台与确定性金额/日期/主体/编号锚点匹配 |
+| `checklists.py` / `facts_timeline.py` / `evidence_matrix.py` / `dispute_tree.py` | 阶段到期前 7/3/0 天文件核查清单；合同/资金/沟通/程序四轨事实时间线；证据—待证事实二维覆盖矩阵与缺口预警，Agent 提案经人工接受后计入正式矩阵。争点—要件攻防树 |
+| `coverage_ledger.py` / `review_workbench.py` / `review_anchors.py` | P1/P3 **单向隔离阅卷覆盖度底稿**（记录 MCP 只读轨迹并按 `analysis_version_id` 固化，绝不回写 `materials`/`file_versions`，MCP 零读取暴露）；左右分屏文件核对工作台与确定性金额、日期、主体、编号锚点匹配。核对归属按不可变分析版本或粘贴正文摘要固定 |
 | `version_diff.py` / `fund_flow.py` / `workload.py` / `graph_topology.py` / `graph_templates.py` / `review_inbox.py` | 多版本文书 Diff、资金流向净流向/环路专项视图、工时期限月历负荷投影、图论结构洞体检、案由空白骨架与统一 Agent 待复核收件箱 |
 | `chart_export.py` | 跨图表“一源三态”（`working`/`client`/`court`）引用索引附表生成、硬门禁预检 `preflight_chart_export` 与只读复核审计包 `build_chart_audit_bundle` |
 | `graph_assist.py` | 只读关系图程序化助手：双主体全案共现、片段主体/精确值匹配、材料覆盖健康矩阵、孤儿机构差集、强指纹碰撞、候选主体消歧提取（强指纹与机构提取纯函数复用 `plainfolio_parse.identifiers`） |

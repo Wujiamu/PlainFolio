@@ -160,8 +160,22 @@ export function CaseOverviewPanel({ item, archived = false, onSaved, onReload }:
     <form onSubmit={(event) => void save(event)}>
       <fieldset disabled={busy || readOnly} className="schedule">
         <h3>期限与计划</h3>
-        {deadlines.length ? <ol className="schedule-list">{deadlines.map((entry, index) =>
-          <li key={index}>
+        {deadlines.length ? <ol className="schedule-list">{deadlines.map((entry, index) => {
+          // 由进度节点同步的条目（node_id 有值）在网页上只读展示：改名/改期/删除
+          // 都由进度节点驱动，避免在这里被误当作手工期限改写。服务端也会保护。
+          const fromProgress = Boolean(entry.node_id);
+          if (fromProgress) {
+            return <li key={entry.node_id ?? index} className="schedule-item schedule-item-auto">
+              <span className="schedule-item-title">{entry.title}</span>
+              <span className="schedule-item-kind">
+                {entry.kind === 'external' ? '外部期限' : '内部计划'}
+              </span>
+              <span className="schedule-item-due">{entry.due}</span>
+              {entry.completed ? <span className="schedule-item-done">已完成</span> : null}
+              <span className="schedule-item-origin" role="note">由进度节点同步</span>
+            </li>;
+          }
+          return <li key={index}>
             <label>事项<input required maxLength={200} value={entry.title}
               onChange={(event) => updateDeadline(index, { title: event.target.value })} /></label>
             <label>期限类型<select value={entry.kind} onChange={(event) =>
@@ -175,10 +189,12 @@ export function CaseOverviewPanel({ item, archived = false, onSaved, onReload }:
             <Button variant="quiet" disabled={readOnly} onClick={() => {
               setDeadlines((items) => items.filter((_, position) => index !== position)); setSaved(false);
             }}>移除</Button>
-          </li>)}</ol> : null}
+          </li>;
+        })}</ol> : null}
         <div className="work-actions schedule-actions">
           <Button variant="quiet" disabled={readOnly || deadlines.length >= 200} onClick={() => {
-            setDeadlines((items) => [...items, { title: '', kind: 'external', due: '', completed: false }]);
+            setDeadlines((items) => [...items,
+              { title: '', kind: 'external', due: '', completed: false, node_id: null, hidden: false }]);
             setSaved(false);
           }}>＋ 登记期限</Button>
           <Button type="submit" disabled={readOnly || !changed || deadlines.some((entry) => !entry.title.trim())}>

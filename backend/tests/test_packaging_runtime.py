@@ -614,6 +614,9 @@ def _packaged_home(tmp_path: Path) -> tuple[Path, Path, Path]:
 def test_plugin_launcher_dispatches_a_packaged_install(tmp_path):
     module = _load_plugin_launcher()
     home, executable, pointer = _packaged_home(tmp_path)
+    settings = json.loads(pointer.read_text(encoding="utf-8"))
+    settings["project_root"] = str((tmp_path / "read-only-resources").resolve())
+    pointer.write_text(json.dumps(settings), encoding="utf-8")
     calls: list[tuple[str, list[str], dict[str, str]]] = []
     dirs: list[str] = []
 

@@ -7,8 +7,9 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 
-from legal_workbench import checklists, mcp_server, models
+from legal_workbench import checklists, mcp_server, models, progress
 from legal_workbench.errors import ErrorCode, WorkbenchError
+from legal_workbench.schemas import AddNodeInput, NodeChanges, NodeRevisionInput, UpdateNodeInput
 
 from .factories import build_material
 from .test_api import new_case
@@ -197,3 +198,174 @@ def test_checklist_mcp_tools_enforce_case_guard():
     with pytest.raises(WorkbenchError) as exc2:
         tools["init_case_checklist"].fn(case_id=unauthorized_case, stage_key="filing")
     assert exc2.value.code is ErrorCode.FORBIDDEN
+
+
+# --- 节点日期作为期限来源（0.1.1 复审：progress_node_id 漏警） -----------------
+
+def _add_node(db, case_id, title, *, date_end=None, state=None, kind="stage"):
+    return progress.add_node(
+        db,
+        AddNodeInput(case_id=case_id, kind=kind, title=title,
+                     date_end=date_end, state=state),
+        actor="human", entry="local-web",
+    )
+
+
+def _node_of(snapshot, title):
+    return next(n for n in snapshot.nodes if n.title == title)
+
+
+def _init(client, case_id, stage_key, *, node_id=None, due=None, title=None):
+    body = {"case_id": case_id, "stage_key": stage_key}
+    if node_id is not None:
+        body["progress_node_id"] = str(node_id)
+    if due is not None:
+        body["due_date"] = due.isoformat() if hasattr(due, "isoformat") else due
+    if title is not None:
+        body["title"] = title
+    resp = client.post(f"/api/v1/cases/{case_id}/checklists/init", json=body)
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+def _alerts_of(client, case_id):
+    resp = client.get(f"/api/v1/cases/{case_id}/alerts")
+    assert resp.status_code == 200, resp.text
+    return resp.json()["alerts"]
+
+
+def test_node_date_end_alerts_per_linked_node_not_first_200_or_title(client, db):
+    """同案两个带日期节点各自借自己的 date_end；标题相同也不串。"""
+    case_id = new_case(client, "TEST-ONLY 节点期限甲")
+    case_uuid = uuid.UUID(case_id)
+    today = checklists._local_today()
+
+    first = _node_of(_add_node(db, case_uuid, "一审开庭", date_end=today + timedelta(days=2)),
+                     "一审开庭")
+    second = _node_of(_add_node(db, case_uuid, "二审开庭", date_end=today + timedelta(days=5)),
+                      "二审开庭")
+
+    cl_first = _init(client, case_id, "hearing", node_id=first.id, title="一审开庭")
+    cl_second = _init(client, case_id, "hearing", node_id=second.id, title="二审开庭")
+
+    alerts = {a["checklist_id"]: a for a in _alerts_of(client, case_id)}
+    assert alerts[cl_first["id"]]["due_date"] == (today + timedelta(days=2)).isoformat()
+    assert alerts[cl_first["id"]]["tier"] == "due_3d"
+    assert alerts[cl_second["id"]]["due_date"] == (today + timedelta(days=5)).isoformat()
+    assert alerts[cl_second["id"]]["tier"] == "due_7d"
+
+    # 首页聚合也应同时看到两条，而不是只看到一条或按标题认错。
+    dash = client.get("/api/v1/dashboard/alerts").json()["alerts"]
+    dash_ids = {a["checklist_id"] for a in dash}
+    assert {cl_first["id"], cl_second["id"]} <= dash_ids
+
+    # 办结第一个节点：只撤掉它自己的告警；第二个节点与显式期限不受影响。
+    progress.update_node(
+        db,
+        UpdateNodeInput(case_id=case_uuid, node_id=first.id, expected_revision=first.revision,
+                        changes=NodeChanges(state="completed")),
+        actor="human", entry="local-web",
+    )
+    remaining = {a["checklist_id"]: a for a in _alerts_of(client, case_id)}
+    assert cl_first["id"] not in remaining
+    assert remaining[cl_second["id"]]["due_date"] == (today + timedelta(days=5)).isoformat()
+
+    # 改期：第二个节点的告警日期跟随节点 date_end，而不是停在旧值。
+    latest_second = _node_of(progress.get_progress(db, case_uuid), "二审开庭")
+    progress.update_node(
+        db,
+        UpdateNodeInput(case_id=case_uuid, node_id=second.id,
+                        expected_revision=latest_second.revision,
+                        changes=NodeChanges(date_end=today + timedelta(days=1))),
+        actor="human", entry="local-web",
+    )
+    moved = {a["checklist_id"]: a for a in _alerts_of(client, case_id)}
+    assert moved[cl_second["id"]]["due_date"] == (today + timedelta(days=1)).isoformat()
+    assert moved[cl_second["id"]]["tier"] == "due_3d"
+
+    # 删除第二个节点：不再借任何日期发告警。
+    latest_second = _node_of(progress.get_progress(db, case_uuid), "二审开庭")
+    progress.remove_node(
+        db,
+        NodeRevisionInput(case_id=case_uuid, node_id=second.id,
+                          expected_revision=latest_second.revision),
+        actor="human", entry="local-web",
+    )
+    assert _alerts_of(client, case_id) == []
+
+
+def test_explicit_due_date_wins_over_node_date(client, db):
+    case_id = new_case(client, "TEST-ONLY 显式期限优先")
+    case_uuid = uuid.UUID(case_id)
+    today = checklists._local_today()
+    node = _node_of(_add_node(db, case_uuid, "一审开庭", date_end=today + timedelta(days=1)),
+                    "一审开庭")
+    cl = _init(client, case_id, "hearing", node_id=node.id,
+               due=today + timedelta(days=30))
+    assert _alerts_of(client, case_id) == []
+    assert cl["due_date"] == (today + timedelta(days=30)).isoformat()
+
+
+def test_node_title_alone_never_links_a_checklist(client, db):
+    """没有 progress_node_id 时，同名标题不是主 ID：不借节点日期。"""
+    case_id = new_case(client, "TEST-ONLY 标题不猜")
+    case_uuid = uuid.UUID(case_id)
+    today = checklists._local_today()
+    _add_node(db, case_uuid, "一审开庭", date_end=today + timedelta(days=1))
+    _init(client, case_id, "hearing", title="一审开庭")
+    assert _alerts_of(client, case_id) == []
+
+
+def test_two_nodes_sharing_a_title_alert_by_id_only(client, db):
+    """两个同名节点各自借自己的 date_end；手工同名期限照常独立告警。"""
+    case_id = new_case(client, "TEST-ONLY 同名节点")
+    case_uuid = uuid.UUID(case_id)
+    today = checklists._local_today()
+
+    first_snap = _add_node(db, case_uuid, "开庭", date_end=today + timedelta(days=2))
+    first = _node_of(first_snap, "开庭")
+    second_snap = _add_node(db, case_uuid, "开庭", date_end=today + timedelta(days=6))
+    second = next(n for n in second_snap.nodes if n.title == "开庭" and n.id != first.id)
+    assert first.id != second.id
+
+    cl_first = _init(client, case_id, "hearing", node_id=first.id, title="开庭")
+    cl_second = _init(client, case_id, "hearing", node_id=second.id, title="开庭")
+    alerts = {a["checklist_id"]: a for a in _alerts_of(client, case_id)}
+    assert alerts[cl_first["id"]]["due_date"] == (today + timedelta(days=2)).isoformat()
+    assert alerts[cl_second["id"]]["due_date"] == (today + timedelta(days=6)).isoformat()
+
+    # 独立手工期限即使与节点同名，也仍然按自己的日期告警（不被节点顶替）。
+    cl_manual = _init(client, case_id, "hearing", title="开庭",
+                      due=today + timedelta(days=1))
+    merged = {a["checklist_id"]: a for a in _alerts_of(client, case_id)}
+    assert merged[cl_manual["id"]]["due_date"] == (today + timedelta(days=1)).isoformat()
+    assert merged[cl_manual["id"]]["tier"] == "due_3d"
+    assert merged[cl_first["id"]]["due_date"] == (today + timedelta(days=2)).isoformat()
+
+    # 办结第一个节点：它自己的清单静默，且不回落命中同名的手工期限。
+    progress.update_node(
+        db,
+        UpdateNodeInput(case_id=case_uuid, node_id=first.id, expected_revision=first.revision,
+                        changes=NodeChanges(state="completed")),
+        actor="human", entry="local-web",
+    )
+    after = {a["checklist_id"]: a for a in _alerts_of(client, case_id)}
+    assert cl_first["id"] not in after
+    assert after[cl_second["id"]]["due_date"] == (today + timedelta(days=6)).isoformat()
+    assert after[cl_manual["id"]]["due_date"] == (today + timedelta(days=1)).isoformat()
+
+
+def test_checklist_routes_follow_the_progress_module_switch(client, monkeypatch):
+    case_id = new_case(client, "TEST-ONLY 模块门禁")
+    monkeypatch.setenv("LWB_ENABLED_MODULES", "core")
+    for path in ("checklists", "alerts"):
+        resp = client.get(f"/api/v1/cases/{case_id}/{path}")
+        assert resp.status_code == 404, resp.text
+        assert resp.json()["code"] == "not_found"
+        assert "progress" in resp.json()["message"]
+    # 独立案件期限看板仍属核心，不随 progress 关闭。
+    assert client.get("/api/v1/dashboard/deadlines").status_code == 200
+
+    monkeypatch.setenv("LWB_ENABLED_MODULES", "all")
+    assert client.get(f"/api/v1/cases/{case_id}/checklists").status_code == 200
+    assert client.get(f"/api/v1/cases/{case_id}/alerts").status_code == 200

@@ -105,6 +105,23 @@ export function FactTimelineWorkspace({
     }
   }
 
+  async function reviewEvent(ev: FactEventOut, state: 'confirmed' | 'rejected') {
+    if (readOnly || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await factEventsApi.update(caseId, ev.id, {
+        expected_revision: ev.revision,
+        review_state: state,
+      });
+      await load();
+    } catch (cause) {
+      setError(describeError(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function removeEvent(ev: FactEventOut) {
     if (readOnly || busy) return;
     setBusy(true);
@@ -216,6 +233,24 @@ export function FactTimelineWorkspace({
                       <strong>{ev.title}</strong>
                       {ev.review_state !== 'confirmed' ? (
                         <small className="muted">（待确认）</small>
+                      ) : null}
+                      {ev.review_state === 'pending' ? (
+                        <span className="fact-review">
+                          <button
+                            type="button"
+                            disabled={readOnly || busy}
+                            onClick={() => void reviewEvent(ev, 'confirmed')}
+                          >
+                            确认入轨
+                          </button>
+                          <button
+                            type="button"
+                            disabled={readOnly || busy}
+                            onClick={() => void reviewEvent(ev, 'rejected')}
+                          >
+                            驳回
+                          </button>
+                        </span>
                       ) : null}
                       {ev.source_ref && onSelectSourceRef ? (
                         <button

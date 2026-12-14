@@ -153,6 +153,7 @@ describe('CaseWorkspacePage 归档只读 UI 守卫', () => {
               case_id: 'case-arch-1',
               file_version_id: 'ver-1',
               page: 1,
+              frame: null,
               author: 'agent',
               kind: 'interpretation',
               body: '待复核',

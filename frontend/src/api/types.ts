@@ -2660,6 +2660,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cases/{case_id}/evidence-matrix/proposals/{proposal_id}/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["accept_matrix_proposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cases/{case_id}/evidence-matrix/proposals/{proposal_id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["reject_matrix_proposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cases/{case_id}/claims/exposure": {
         parameters: {
             query?: never;
@@ -3526,6 +3558,11 @@ export interface components {
              */
             page: number | null;
             /**
+             * Frame
+             * @default null
+             */
+            frame: number | null;
+            /**
              * Kind
              * @enum {string}
              */
@@ -3998,6 +4035,8 @@ export interface components {
             /** Assertions */
             assertions: components["schemas"]["ChartAssertion"][];
             preflight: components["schemas"]["ChartPreflight"];
+            /** @default null */
+            fund_flow: components["schemas"]["FundFlowAnalysisOutput-Input"] | null;
         };
         /** ChartAuditBundle */
         "ChartAuditBundle-Output": {
@@ -4005,6 +4044,8 @@ export interface components {
             /** Assertions */
             assertions: components["schemas"]["ChartAssertion"][];
             preflight: components["schemas"]["ChartPreflight"];
+            /** @default null */
+            fund_flow: components["schemas"]["FundFlowAnalysisOutput-Output"] | null;
         };
         /** ChartAuditQuery */
         ChartAuditQuery: {
@@ -4038,6 +4079,8 @@ export interface components {
             rows: components["schemas"]["CitationRow"][];
             /** Waivers */
             waivers: components["schemas"]["ChartWaiver"][];
+            /** @default null */
+            fund_flow: components["schemas"]["FundFlowAnalysisOutput-Input"] | null;
         };
         /** ChartCitationTable */
         "ChartCitationTable-Output": {
@@ -4048,6 +4091,35 @@ export interface components {
             rows: components["schemas"]["CitationRow"][];
             /** Waivers */
             waivers: components["schemas"]["ChartWaiver"][];
+            /** @default null */
+            fund_flow: components["schemas"]["FundFlowAnalysisOutput-Output"] | null;
+        };
+        /**
+         * ChartGraphScope
+         * @description Optional server-side projection scope for external graph exports.
+         *
+         *     The client never decides which rows are cited: it only states which layer
+         *     relation kinds are visible in ``hide`` mode (or which fund-flow currency is
+         *     being exported).  The server applies that predicate to the live confirmed
+         *     graph or the selected frozen snapshot, so preflight, citation rows and the
+         *     SVG/PNG projection all describe the same edge set.
+         */
+        ChartGraphScope: {
+            /**
+             * Relation Kinds
+             * @default null
+             */
+            relation_kinds: string[] | null;
+            /**
+             * Include Disputed
+             * @default false
+             */
+            include_disputed: boolean;
+            /**
+             * Currency
+             * @default null
+             */
+            currency: string | null;
         };
         /** ChartIssue */
         ChartIssue: {
@@ -4161,6 +4233,8 @@ export interface components {
             snapshot_id: string | null;
             /** Excluded Suspected */
             excluded_suspected?: string[];
+            /** @default null */
+            graph_scope: components["schemas"]["ChartGraphScope"] | null;
         };
         /** ChartSource */
         ChartSource: {
@@ -4311,6 +4385,8 @@ export interface components {
             snapshot_id: string | null;
             /** Excluded Suspected */
             excluded_suspected?: string[];
+            /** @default null */
+            graph_scope: components["schemas"]["ChartGraphScope"] | null;
             /**
              * Format
              * @default json
@@ -5075,6 +5151,11 @@ export interface components {
             /** File Version Id */
             file_version_id: string | null;
             /**
+             * File Version Kind
+             * @default null
+             */
+            file_version_kind: ("original" | "working") | null;
+            /**
              * Read Scope
              * @enum {string}
              */
@@ -5138,6 +5219,11 @@ export interface components {
              * @default null
              */
             page: number | null;
+            /**
+             * Frame
+             * @default null
+             */
+            frame: number | null;
             /**
              * Kind
              * @enum {string}
@@ -5266,6 +5352,16 @@ export interface components {
              * @default null
              */
             analysis_id: string | null;
+            /**
+             * Analysis Version Id
+             * @default null
+             */
+            analysis_version_id: string | null;
+            /**
+             * Document Text
+             * @default null
+             */
+            document_text: string | null;
             /** Anchor Text */
             anchor_text: string;
             /**
@@ -5508,6 +5604,16 @@ export interface components {
              * @default false
              */
             completed: boolean;
+            /**
+             * Node Id
+             * @default null
+             */
+            node_id: string | null;
+            /**
+             * Hidden
+             * @default false
+             */
+            hidden: boolean;
         };
         /** DiffBlockOut */
         DiffBlockOut: {
@@ -5636,6 +5742,16 @@ export interface components {
             case_id: string;
             /** Analysis Id */
             analysis_id: string | null;
+            /**
+             * Analysis Version Id
+             * @default null
+             */
+            analysis_version_id: string | null;
+            /**
+             * Document Sha256
+             * @default null
+             */
+            document_sha256: string | null;
             /** Anchor Text */
             anchor_text: string;
             /**
@@ -6180,6 +6296,13 @@ export interface components {
             isolated_proposition_ids: string[];
             /** Rebutted Proposition Ids */
             rebutted_proposition_ids: string[];
+            /** Pending Proposals */
+            pending_proposals?: components["schemas"]["MatrixProposalOut"][];
+            /**
+             * Pending Count
+             * @default 0
+             */
+            pending_count: number;
         };
         /** ExportCaseTimeInput */
         ExportCaseTimeInput: {
@@ -6667,6 +6790,8 @@ export interface components {
              * Format: uuid
              */
             version_id: string;
+            /** Revision */
+            revision: number;
             /** Title */
             title: string;
             /** Content */
@@ -7514,6 +7639,11 @@ export interface components {
              * @default null
              */
             before_node_id: string | null;
+            /**
+             * Request Key
+             * @default null
+             */
+            request_key: string | null;
         };
         /** IntakeItem */
         IntakeItem: {
@@ -7941,6 +8071,16 @@ export interface components {
              * @default null
              */
             analysis_id: string | null;
+            /**
+             * Analysis Version Id
+             * @default null
+             */
+            analysis_version_id: string | null;
+            /**
+             * Document Sha256
+             * @default null
+             */
+            document_sha256: string | null;
         };
         /** MatchedEntity */
         MatchedEntity: {
@@ -8085,6 +8225,72 @@ export interface components {
             source_ref: string | null;
             /** Revision */
             revision: number;
+        };
+        /** MatrixProposalIdInput */
+        MatrixProposalIdInput: {
+            /**
+             * Case Id
+             * Format: uuid
+             */
+            case_id: string;
+            /**
+             * Proposal Id
+             * Format: uuid
+             */
+            proposal_id: string;
+        };
+        /** MatrixProposalOut */
+        MatrixProposalOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Case Id
+             * Format: uuid
+             */
+            case_id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "proposition" | "cell";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "accepted" | "rejected";
+            /** Payload */
+            payload: {
+                [key: string]: unknown;
+            };
+            /** Target Proposition Id */
+            target_proposition_id: string | null;
+            /** Target Cell Id */
+            target_cell_id: string | null;
+            /** Expected Revision */
+            expected_revision: number | null;
+            /** Target Snapshot */
+            target_snapshot: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Actor
+             * @enum {string}
+             */
+            actor: "human" | "agent";
+            /** Entry */
+            entry: string;
+            /** Reviewed At */
+            reviewed_at: string | null;
+            /** Reviewed By */
+            reviewed_by: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
         };
         /** MatrixPropositionOut */
         MatrixPropositionOut: {
@@ -9464,6 +9670,16 @@ export interface components {
              * @default null
              */
             note: string | null;
+            /**
+             * Scenario Id
+             * @default null
+             */
+            scenario_id: string | null;
+            /**
+             * Expected Revision
+             * @default null
+             */
+            expected_revision: number | null;
         };
         /** SaveLayoutInput */
         SaveLayoutInput: {
@@ -9518,6 +9734,11 @@ export interface components {
              * @default null
              */
             analysis_id: string | null;
+            /**
+             * Analysis Version Id
+             * @default null
+             */
+            analysis_version_id: string | null;
             /**
              * Document Text
              * @default null
@@ -26398,6 +26619,190 @@ export interface operations {
             };
         };
     };
+    accept_matrix_proposal: {
+        parameters: {
+            query?: never;
+            header: {
+                Origin: string;
+            };
+            path: {
+                case_id: string;
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MatrixProposalIdInput"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvidenceMatrixOutput"];
+                };
+            };
+            /** @description Structured error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    reject_matrix_proposal: {
+        parameters: {
+            query?: never;
+            header: {
+                Origin: string;
+            };
+            path: {
+                case_id: string;
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MatrixProposalIdInput"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvidenceMatrixOutput"];
+                };
+            };
+            /** @description Structured error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Structured error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     get_claim_exposure: {
         parameters: {
             query?: never;
@@ -27209,6 +27614,8 @@ export interface operations {
         parameters: {
             query?: {
                 analysis_id?: string | null;
+                analysis_version_id?: string | null;
+                document_sha256?: string | null;
             };
             header?: never;
             path: {

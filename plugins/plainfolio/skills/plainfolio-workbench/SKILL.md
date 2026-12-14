@@ -48,7 +48,7 @@ description: 用素章（PlainFolio）本地法律工作台办案：在用户明
 | 检索 | `search_case`（`literal` / `identifier` / `amount`（需 `currency`）/ `date`） |
 | 读原文 | `read_source`（按 `source_ref` 取不可变片段与上下文） |
 | 任务与索引 | `get_job_status`、`get_index_status` |
-| 分析留痕 | `save_analysis`、`get_analysis_version`、`review_analysis` |
+| 分析留痕 | `save_analysis`、`get_analysis_version`。在网页由承办人复核 |
 | 标注 | `annotate_file`、`list_annotations` |
 | 办案进度 | `get_progress`、`get_progress_rules`、`progress_*` |
 | 关系图 | `get_graph`、`get_graph_rules`、`graph_*`、`graph_removal_impact` |

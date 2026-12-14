@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime, timedelta, timezone
-from typing import Iterable
+from typing import Any, Iterable
 from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
@@ -131,19 +131,24 @@ def _query_cases(
     if deadline_filter and deadline_filter != "all":
         today = shanghai_today()
         dl = func.jsonb_array_elements(models.Case.deadlines).column_valued("dl")
-        open_cond = func.coalesce(dl.op("->>")("completed"), "false") != "true"
+        # hidden 条目是「节点删除/日期清空后保留关联」的镜像，不参与筛选与排序，
+        # 与首页时间轴、概览列表口径一致。
+        open_cond = (
+            func.coalesce(dl.op("->>")("completed"), "false") != "true",
+            func.coalesce(dl.op("->>")("hidden"), "false") != "true",
+        )
         if deadline_filter == "overdue":
             dl_match = exists(select(dl).where(
-                open_cond, dl.op("->>")("due") < today.isoformat(),
+                *open_cond, dl.op("->>")("due") < today.isoformat(),
             ).correlate(models.Case))
         elif deadline_filter == "due_soon":
             soon = (today + timedelta(days=7)).isoformat()
             dl_match = exists(select(dl).where(
-                open_cond, dl.op("->>")("due") <= soon,
+                *open_cond, dl.op("->>")("due") <= soon,
             ).correlate(models.Case))
         else:  # has_open
             dl_match = exists(select(dl).where(
-                open_cond, dl.op("->>")("due").is_not(None),
+                *open_cond, dl.op("->>")("due").is_not(None),
             ).correlate(models.Case))
         conditions.append(dl_match)
 
@@ -160,7 +165,8 @@ def _query_cases(
         deadline = func.jsonb_array_elements(models.Case.deadlines).column_valued("deadline")
         next_due = (
             select(func.min(deadline.op("->>")("due")))
-            .where(func.coalesce(deadline.op("->>")("completed"), "false") != "true")
+            .where(func.coalesce(deadline.op("->>")("completed"), "false") != "true",
+                   func.coalesce(deadline.op("->>")("hidden"), "false") != "true")
             .correlate(models.Case)
             .scalar_subquery()
         )
@@ -290,13 +296,19 @@ def _progress_summary(session: Session, case_id: uuid.UUID) -> tuple[list[str], 
     return [s.title for s in active_stages], work
 
 
+def _visible_deadlines(deadlines: list[dict[str, Any]] | None) -> list[Any]:
+    """对外可见期限：跳过 ``hidden`` 镜像条目，其余原样返回（含 node_id 关联）。"""
+    return [item for item in (deadlines or [])
+            if isinstance(item, dict) and not item.get("hidden")]
+
+
 def _overview(session: Session, row: models.Case) -> CaseOverview:
     active_stages, pending_work = _progress_summary(session, row.id)
     return CaseOverview(case_id=row.id, title=row.title, description=row.description,
                         case_number=row.case_number, plaintiff=row.plaintiff,
                         defendant=row.defendant, work_status=row.work_status,
                         revision=row.revision, created_at=row.created_at, stage=row.stage,
-                        next_action=row.next_action, deadlines=row.deadlines,
+                        next_action=row.next_action, deadlines=_visible_deadlines(row.deadlines),
                         active_stage=active_stages[0] if active_stages else None,
                         active_stages=active_stages, pending_work=pending_work,
                         archived_at=row.archived_at)
@@ -340,7 +352,7 @@ def dashboard_deadlines(session: Session) -> DashboardDeadlinesOutput:
     ).all()
     items: list[DashboardDeadlineItem] = []
     for case_id, case_title, deadlines in rows:
-        for raw in deadlines or []:
+        for raw in _visible_deadlines(deadlines):
             try:
                 deadline = Deadline.model_validate(raw)
             except ValidationError:
@@ -355,13 +367,56 @@ def dashboard_deadlines(session: Session) -> DashboardDeadlinesOutput:
                                     case_total=len(rows))
 
 
+def _merge_schedule_deadlines(stored: list[dict[str, Any]] | None,
+                              incoming: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """整份清单保存时保留进度镜像的正确关联（K14 期限同步）。
+
+    网页只展示并提交可见条目，因此：
+    - ``hidden`` 镜像条目（节点删除/日期清空后保留的关联）始终原样保留；
+    - 提交条目自带的 ``node_id`` 只在「本案已有该关联」时被接受，避免伪造或跨案关联，
+      其余一律落为手工条目（``node_id=None``）；
+    - 未出现在提交清单里的可见自动条目视为人工删除，随之移除；
+    - 同一 ``node_id`` 只允许一条，重复的后者降级为手工条目。
+    """
+    stored_items = [dict(item) for item in (stored or []) if isinstance(item, dict)]
+    stored_by_node: dict[str, dict[str, Any]] = {}
+    for item in stored_items:
+        node_ref = item.get("node_id")
+        if node_ref and str(node_ref) not in stored_by_node:
+            stored_by_node[str(node_ref)] = item
+
+    merged: list[dict[str, Any]] = []
+    claimed: set[str] = set()
+    for item in incoming:
+        entry = dict(item)
+        node_ref = entry.get("node_id")
+        key = str(node_ref) if node_ref else None
+        if key is not None and (key in claimed or key not in stored_by_node):
+            entry["node_id"] = None
+            key = None
+        if key is not None:
+            claimed.add(key)
+            # 自动条目的来源由系统维护，忽略前端回传的 hidden 标记。
+            entry["hidden"] = False
+        merged.append(entry)
+    for key, item in stored_by_node.items():
+        if item.get("hidden") and key not in claimed:
+            merged.append(dict(item))
+    return merged
+
+
 def update_schedule(session: Session, payload: CaseScheduleInput) -> CaseOverview:
     lock_case_writable(session, payload.case_id)
+    current = session.get(models.Case, payload.case_id)
+    if current is None:
+        raise WorkbenchError(ErrorCode.NOT_FOUND, "案件不存在")
+    deadlines = _merge_schedule_deadlines(
+        current.deadlines, [item.model_dump(mode="json") for item in payload.deadlines])
     changed = update_with_revision(
         session, models.Case, payload.case_id, payload.expected_revision,
         stage=(payload.stage or "").strip() or None,
         next_action=(payload.next_action or "").strip() or None,
-        deadlines=[item.model_dump(mode="json") for item in payload.deadlines])
+        deadlines=deadlines)
     if not changed:
         raise WorkbenchError(ErrorCode.CONFLICT, "案件办理信息已变化")
     audit.record(

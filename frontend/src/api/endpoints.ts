@@ -13,7 +13,11 @@ export type { Schemas };
 
 export type CaseOverview = Schemas['CaseOverview'];
 export type Deadline = Schemas['Deadline'];
-export type Annotation = Schemas['AnnotationOutput'];
+export type Annotation = Schemas['AnnotationOutput'] & {
+  /** 多帧图片的框选帧（0 基）；生成类型更新后由后端契约接管。 */
+  frame?: number | null;
+};
+
 export type CaseSummary = Schemas['CaseSummary'];
 export type Coverage = Schemas['Coverage'];
 export type IntakeStatus = Schemas['IntakeStatus'];
@@ -68,6 +72,7 @@ export type MatrixPropositionOut = Schemas['MatrixPropositionOut'];
 export type MatrixRowOut = Schemas['MatrixRowOut'];
 export type MatrixCellOut = Schemas['MatrixCellOut'];
 export type EvidenceMatrixOutput = Schemas['EvidenceMatrixOutput'];
+export type MatrixProposalOut = Schemas['MatrixProposalOut'];
 export type DisputeNodeKind = Schemas['DisputeNodeOut']['kind'];
 export type DisputeNodeSide = Schemas['DisputeNodeOut']['side'];
 export type DisputeNodeStrength = NonNullable<Schemas['DisputeNodeOut']['strength']>;
@@ -81,9 +86,21 @@ export type ClaimExposureOutput = Schemas['ClaimExposureOutput-Output'];
 export type AnnotationBBox = Schemas['AnnotationBBox'];
 export type CoverageItemOut = Schemas['CoverageItemOut'];
 export type CoverageLedgerOut = Schemas['CoverageLedgerOut'];
-export type ReviewAnchorKind = Schemas['DocReviewLinkOut']['anchor_kind'];
 export type DocReviewLinkOut = Schemas['DocReviewLinkOut'];
 export type ReviewWorkbenchOutput = Schemas['ReviewWorkbenchOutput-Output'];
+
+/**
+ * Images that can hold more than one frame.  Mirrors the backend
+ * `source_notes.MULTI_FRAME_IMAGE_SUFFIXES` so preview, save and export all
+ * address the same frame; keep the two lists in step.
+ */
+export const MULTI_FRAME_IMAGE_SUFFIXES = ['tif', 'tiff', 'gif', 'webp'];
+
+/** 该文件名是否属于多帧图片（TIFF/GIF/WebP）；决定是否显示帧号并固定预览帧。 */
+export function isMultiFrameImage(name: string): boolean {
+  const dot = name.lastIndexOf('.');
+  return dot >= 0 && MULTI_FRAME_IMAGE_SUFFIXES.includes(name.slice(dot + 1).toLowerCase());
+}
 
 export interface CaseListFilters {
   q?: string;
@@ -308,9 +325,11 @@ export const materialsApi = {
     fileVersionId: string,
     bbox: AnnotationBBox,
     page?: number,
+    frame?: number,
   ) =>
     `/api/v1/cases/${caseId}/file-versions/${fileVersionId}/boxed-excerpt${query({
       page,
+      frame,
       x: bbox.x,
       y: bbox.y,
       w: bbox.w,
@@ -333,6 +352,12 @@ export const searchApi = {
   indexStatus: (caseId: string, signal?: AbortSignal) =>
     api.get<Coverage>(`/api/v1/cases/${caseId}/index-status`, signal),
 };
+
+/** 事实时间线/矩阵出处：候选写作 `seg:<uuid>`，已保存事件为简单 UUID；统一取出片段 ID。 */
+export function sourceRefSegmentId(sourceRef: string): string {
+  const trimmed = sourceRef.trim();
+  return /^seg:/i.test(trimmed) ? trimmed.slice(4).trim() : trimmed;
+}
 
 export const analysisApi = {
   list: (caseId: string, offset: number, limit: number, signal?: AbortSignal) =>
@@ -363,10 +388,19 @@ export const analysisApi = {
 };
 
 export const reviewWorkbenchApi = {
-  links: (caseId: string, analysisId?: string, signal?: AbortSignal) =>
+  /** analysis_version_id 明确钉住要核对的版本；省略时服务端按最新版本处理。 */
+  links: (caseId: string, analysisId?: string, signal?: AbortSignal, analysisVersionId?: string) =>
     api.get<ReviewWorkbenchOutput>(
-      `/api/v1/cases/${caseId}/review-links${query({ analysis_id: analysisId })}`, signal),
-  scan: (caseId: string, body: { analysis_id?: string | null; document_text?: string | null }) =>
+      `/api/v1/cases/${caseId}/review-links${query({
+        analysis_id: analysisId,
+        analysis_version_id: analysisVersionId,
+      })}`, signal),
+  /** 已保存正文只传 analysis_id + analysis_version_id；临时草稿传 document_text。 */
+  scan: (caseId: string, body: {
+    analysis_id?: string | null;
+    analysis_version_id?: string | null;
+    document_text?: string | null;
+  }) =>
     api.post<ReviewWorkbenchOutput>(`/api/v1/cases/${caseId}/review-links/scan`,
       { case_id: caseId, ...body }),
   create: (caseId: string, body: Omit<Schemas['CreateReviewLinkInput'], 'case_id' | 'bbox' | 'analysis_id' | 'source_ref' | 'target_material_id' | 'page_no' | 'note'> & {
@@ -417,8 +451,10 @@ export const annotationsApi = {
     api.get<Page<Annotation>>(`/api/v1/cases/${caseId}/annotations${query({
       query: term, file_version_id: fileVersionId, offset, limit,
     })}`, signal),
-  create: (caseId: string, body: Omit<Schemas['CreateAnnotationInput'], 'case_id' | 'bbox'> & {
+  create: (caseId: string, body: Omit<Schemas['CreateAnnotationInput'], 'case_id' | 'bbox' | 'frame'> & {
     bbox?: AnnotationBBox | null;
+    /** 多帧图片的框选归属；生成类型更新前先在此显式声明。 */
+    frame?: number | null;
   }) =>
     api.post<Annotation>(`/api/v1/cases/${caseId}/annotations`, { case_id: caseId, ...body }),
   review: (item: Annotation, text: string) =>
@@ -737,7 +773,8 @@ export const factEventsApi = {
   update: (
     caseId: string,
     eventId: string,
-    body: Omit<Schemas['UpdateFactEventInput'], 'case_id' | 'event_id'>,
+    body: { expected_revision: number } & Partial<Omit<
+      Schemas['UpdateFactEventInput'], 'case_id' | 'event_id' | 'expected_revision'>>,
   ) =>
     api.patch<FactEventOut>(`/api/v1/cases/${caseId}/fact-events/${eventId}`,
       { case_id: caseId, event_id: eventId, ...body }),
@@ -759,6 +796,14 @@ export const evidenceMatrixApi = {
   removeCell: (caseId: string, cellId: string, expectedRevision: number) =>
     api.post<EvidenceMatrixOutput>(`/api/v1/cases/${caseId}/evidence-matrix/cells/${cellId}/remove`,
       { case_id: caseId, cell_id: cellId, expected_revision: expectedRevision }),
+  acceptProposal: (caseId: string, proposalId: string) =>
+    api.post<EvidenceMatrixOutput>(
+      `/api/v1/cases/${caseId}/evidence-matrix/proposals/${proposalId}/accept`,
+      { case_id: caseId, proposal_id: proposalId }),
+  rejectProposal: (caseId: string, proposalId: string) =>
+    api.post<EvidenceMatrixOutput>(
+      `/api/v1/cases/${caseId}/evidence-matrix/proposals/${proposalId}/reject`,
+      { case_id: caseId, proposal_id: proposalId }),
 };
 
 export const disputesApi = {
@@ -799,9 +844,7 @@ export const progressApi = {
     api.get<ProgressSnapshot>(`/api/v1/cases/${caseId}/progress`, signal),
   seqs: (caseId: string, signal?: AbortSignal) =>
     api.get<ChangeSeqsOutput>(`/api/v1/cases/${caseId}/changes/seq`, signal),
-  addNode: (caseId: string, body: Omit<Schemas['AddNodeInput'], 'case_id' | 'sync_deadline'> & {
-    sync_deadline?: boolean;
-  }) =>
+  addNode: (caseId: string, body: Omit<Schemas['AddNodeInput'], 'case_id'>) =>
     api.post<ProgressSnapshot>(`/api/v1/cases/${caseId}/progress/nodes`, { case_id: caseId, ...body }),
   updateNode: (caseId: string, nodeId: string, expectedRevision: number,
                changes: Schemas['NodeChanges']) =>
@@ -853,10 +896,30 @@ export const progressApi = {
 
 /** 图表一源三态导出、程序硬门禁、共现辅助、防漏审计与表格映射（全部类型来自生成契约）。 */
 export type ChartPreflightOut = Schemas['ChartPreflight'];
-export type ChartCitationTableOut = Schemas['ChartCitationTable-Output'];
-export type ChartAuditBundleOut = Schemas['ChartAuditBundle-Output'];
-export type ChartRequestIn = Schemas['ChartRequest'];
-export type CitationRequestIn = Schemas['CitationRequest'];
+export type ChartAuditBundleOut = Omit<Schemas['ChartAuditBundle-Output'], 'fund_flow'> & {
+  /** 资金投影：仅在请求带 graph_scope.currency 时由服务端同批边聚合。 */
+  fund_flow?: FundFlowAnalysisOut | null;
+};
+export type ChartCitationTableOut = Omit<Schemas['ChartCitationTable-Output'], 'fund_flow'> & {
+  fund_flow?: FundFlowAnalysisOut | null;
+};
+/**
+ * 服务端投影范围（与 ChartGraphScope 对应）。客户端只声明可见图层/币种，
+ * 由服务端在选定 live 或冻结图上过滤边，预检与引用行因此同源。
+ */
+export interface ChartGraphScopeIn {
+  /** null/省略=不按图层过滤；[]=隐藏全部图层。 */
+  relation_kinds?: string[] | null;
+  include_disputed?: boolean;
+  /** 归一化为大写；无币种金额归入 unknown_currency。 */
+  currency?: string | null;
+}
+export type ChartRequestIn = Omit<Schemas['ChartRequest'], 'graph_scope'> & {
+  graph_scope?: ChartGraphScopeIn | null;
+};
+export type CitationRequestIn = Omit<Schemas['CitationRequest'], 'graph_scope'> & {
+  graph_scope?: ChartGraphScopeIn | null;
+};
 export type CooccurrenceOut = Schemas['CooccurrenceOutput-Output'];
 export type SegmentHintsOut = Schemas['SegmentHints-Output'];
 export type CorpusCoverageMatrixOut = Schemas['CorpusCoverageMatrix-Output'];

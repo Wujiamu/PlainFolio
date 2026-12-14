@@ -6,7 +6,6 @@
  * the wrong source.
  */
 import { render, screen, waitFor, cleanup } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../api/endpoints', async () => {

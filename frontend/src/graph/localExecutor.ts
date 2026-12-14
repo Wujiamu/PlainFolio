@@ -14,15 +14,15 @@
  * - 撤销：原型保存写命令前的工作区副本，撤销时整体恢复并追加一条变更记录，
  *   仅用于演示；P2 用逆命令与 CAS 实现，语义相同。
  */
-import { computeEvidenceNumbers, resolveAllSources, resolveSource } from './evidence';
+import { resolveAllSources } from './evidence';
 import { buildSnapshotPayload, pendingChangesInGraph } from './model';
 import { undoShortcutLabel } from '../ui/shortcuts';
 import type {
   Actor, Annotation, AuditEntry, CaseEntity, CaseRelation, ChangeDiffEntry, CommandResult,
-  ConsentAction, Credibility, DiffTarget, EntityAlias, EntityChanges, Entry,
+  ConsentAction, DiffTarget, EntityAlias, Entry,
   EvidenceBinding, EvidenceGroup, EvidenceItem, EvidenceReview, GraphChange, GraphCommand,
   GraphExecutor, GraphRules, GraphSnapshot, GraphSource, Material, Option, RelationAttrs,
-  RelationChanges, RelationGraph, RelationGraphEdge, RelationGraphGroup, RelationGraphNode,
+  RelationGraph, RelationGraphEdge, RelationGraphGroup, RelationGraphNode,
   RelationGraphSnapshot, Segment, SnapshotConsent, SnapshotPayload, SourceRef,
 } from './types';
 

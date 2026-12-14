@@ -58,6 +58,25 @@ describe('SourcePreview', () => {
     expect(within(dialog).queryByRole('status')).toBeNull();
   });
 
+  it('加载完成后隐藏加载提示，切换 URL 后重新加载并在完成后再隐藏', () => {
+    const { rerender } = render(
+      <SourcePreview caseId={CASE} versionId={VERSION} name="TEST-ONLY 判决书.pdf" page={3} defaultOpen />,
+    );
+    const dialog = () => screen.getByRole('dialog', { name: '原件预览' });
+    expect(within(dialog()).getByRole('status').textContent).toContain('正在加载文件');
+
+    fireEvent.load(within(dialog()).getByRole('img'));
+    expect(within(dialog()).queryByRole('status')).toBeNull();
+
+    rerender(<SourcePreview caseId={CASE} versionId={VERSION} name="TEST-ONLY 判决书.pdf" page={4} defaultOpen />);
+    const next = within(dialog()).getByRole('img') as HTMLImageElement;
+    expect(next.getAttribute('src')).toBe(`${BASE}/page-preview?page=4`);
+    expect(within(dialog()).getByRole('status').textContent).toContain('正在加载文件');
+
+    fireEvent.load(next);
+    expect(within(dialog()).queryByRole('status')).toBeNull();
+  });
+
   it('传入归一化 bbox 时在图上渲染红框叠加层并展示带框摘录 PNG 下载链接', () => {
     render(
       <SourcePreview
@@ -76,5 +95,27 @@ describe('SourcePreview', () => {
     const boxed = within(dialog).getByRole('link', { name: '导出带框摘录 PNG' }) as HTMLAnchorElement;
     expect(boxed.getAttribute('href')).toContain(`${BASE}/boxed-excerpt`);
     expect(boxed.getAttribute('href')).toContain('page=2');
+  });
+
+  it('多帧图片框选把 frame 同时传给预览与带框摘录，不混入 page', () => {
+    render(
+      <SourcePreview
+        caseId={CASE}
+        versionId={VERSION}
+        name="TEST-ONLY 扫描件.tiff"
+        frame={1}
+        bbox={{ x: 0.2, y: 0.3, w: 0.3, h: 0.2 }}
+        defaultOpen
+      />,
+    );
+    const dialog = screen.getByRole('dialog', { name: '原件预览' });
+    const image = within(dialog).getByRole('img') as HTMLImageElement;
+    expect(image.getAttribute('src')).toBe(`${BASE}/preview?frame=1`);
+    expect(dialog.textContent).toContain('第 2 帧');
+    const boxed = within(dialog).getByRole('link', { name: '导出带框摘录 PNG' }) as HTMLAnchorElement;
+    const href = boxed.getAttribute('href') ?? '';
+    expect(href).toContain('frame=1');
+    expect(href).not.toContain('page=');
+    expect(boxed.getAttribute('download')).toBe('excerpt-f2.png');
   });
 });

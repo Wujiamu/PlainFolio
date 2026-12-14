@@ -1,9 +1,7 @@
-"""Billable-hour service: persisted timer and manual entries (0.25h granularity).
+"""工时记录、费率类别配置与工时表导出服务。
 
-Mirrors the P1 prototype semantics: the timer rounds elapsed time up to the next
-quarter hour, manual entries must be a multiple of 0.25h, delete is soft, and a
-case has at most one running timer. Archived cases are read-only (archive itself
-requires no running timer, so a timer cannot be left open).
+坚持 0.25 小时计价粒度：计时停止按总秒数向上取整到刻钟并跨日拆分（单段上限 24h），
+补录工时须为 0.25h 整数倍；单案同一时刻最多一条进行中的计时，已归档案件只读。
 """
 from __future__ import annotations
 
@@ -136,6 +134,10 @@ def running_entry(session: Session, case_id: uuid.UUID) -> models.TimeEntry | No
 
 
 def start_timer(session: Session, payload: StartTimerInput) -> TimeEntryOut:
+    """为指定可写案件启动一条新计时记录并写入审计。
+
+    先对案件加写锁并校验同案无未停止计时；未传费率类别时自动绑定当前默认费率编码。
+    """
     # 维护门禁 → 案件行锁（刷新归档状态）→ 归档复核；同案「先查后写」不再可能。
     cases.lock_case_writable(session, payload.case_id)
     if running_entry(session, payload.case_id) is not None:
@@ -157,6 +159,10 @@ def start_timer(session: Session, payload: StartTimerInput) -> TimeEntryOut:
 
 
 def stop_timer(session: Session, payload: StopTimerInput) -> TimeEntryOut:
+    """停止进行中的计时并按本地日历日拆行、按 0.25h 向上取整入账。
+
+    校验记录存在、属于当前案件且为未停止的 timer；总时长只取整一次，跨日拆行保持首尾时间连续且不丢不重工时。
+    """
     cases.lock_case_writable(session, payload.case_id)
     row = session.get(models.TimeEntry, payload.entry_id)
     if row is None or row.case_id != payload.case_id or row.removed_at is not None:
@@ -191,6 +197,7 @@ def stop_timer(session: Session, payload: StopTimerInput) -> TimeEntryOut:
 
 
 def add_manual(session: Session, payload: AddTimeEntryInput) -> TimeEntryOut:
+    """手工补录一条 0.25h 整数倍的工时记录并写入审计日志。"""
     cases.lock_case_writable(session, payload.case_id)
     hours = Decimal(str(payload.hours))
     if (hours * 4) != (hours * 4).to_integral_value():
@@ -211,6 +218,7 @@ def add_manual(session: Session, payload: AddTimeEntryInput) -> TimeEntryOut:
 
 
 def remove_entry(session: Session, payload: RemoveTimeEntryInput) -> TimeEntryOut:
+    """软删除当前案件下未移除的指定工时记录并写入审计日志。"""
     cases.lock_case_writable(session, payload.case_id)
     row = session.get(models.TimeEntry, payload.entry_id)
     if row is None or row.case_id != payload.case_id or row.removed_at is not None:
@@ -225,7 +233,7 @@ def remove_entry(session: Session, payload: RemoveTimeEntryInput) -> TimeEntryOu
 
 
 def day(session: Session, case_id: uuid.UUID, work_date: date) -> TimeDayOutput:
-    """Day view plus a whole-case summary grouped by work title."""
+    """查询指定案件某日的工时明细及全案按工作项汇总（不计入进行中的零小时计时）。"""
     rows = session.execute(select(models.TimeEntry).where(
         models.TimeEntry.case_id == case_id,
         models.TimeEntry.work_date == work_date,
@@ -255,7 +263,7 @@ def get_workload_projection(
     *,
     month: str | None = None,
 ) -> WorkloadProjectionOutput:
-    """P2-H8: Aggregate case/month hours and deadline calendar density across cases."""
+    """聚合全库已完结工时与各案期限日程，生成按案件、按月及月历密度的工作量投影。"""
     rows = session.execute(
         select(
             models.TimeEntry.case_id,
@@ -325,6 +333,7 @@ def _rate_out(row: models.RateCategory) -> RateCategoryOut:
 
 
 def list_rate_categories(session: Session) -> RateCategoriesOutput:
+    """列出全部工时费率类别（按 position 与编码排序）并标明默认费率。"""
     rows = session.execute(
         select(models.RateCategory).order_by(
             models.RateCategory.position.asc(),
@@ -341,6 +350,7 @@ def list_rate_categories(session: Session) -> RateCategoriesOutput:
 
 
 def save_rate_category(session: Session, payload: SaveRateCategoryInput) -> RateCategoriesOutput:
+    """新增或更新费率类别，并通过事务级排他锁保证默认费率唯一。"""
     begin_write(session)
     # 排他事务锁串行化费率类别更新，避免并发切换 is_default 出现双默认行。
     session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": 9021001})
@@ -394,6 +404,10 @@ def export_case_time_csv(
     session: Session,
     payload: ExportCaseTimeInput,
 ) -> tuple[bytes, str]:
+    """按案件、日期范围与费率条件导出工时 CSV（首次导出须已配置默认费率）。
+
+    缺失费率编码的历史条目回落到默认费率及其币种，导出后记录审计并返回 ``(字节流, MIME 类型)``。
+    """
     case = session.get(models.Case, payload.case_id)
     if case is None:
         raise _err(ErrorCode.NOT_FOUND, "案件不存在")
@@ -433,6 +447,9 @@ def export_case_time_csv(
 
     export_rows: list[dict[str, object]] = []
     for entry in rows:
+        # 旧约定：条目没有费率（或编码已失效）时按用户配置的默认费率计价，
+        # 币种取实际参与计算的那条费率，避免旧账单金额丢失、也避免收件人
+        # 把不同币种的金额直接相加。
         effective_code = entry.rate_category or default_rate.code
         if payload.rate_category is not None and effective_code != payload.rate_category:
             continue
@@ -446,6 +463,7 @@ def export_case_time_csv(
                 "hours": entry.hours,
                 "source": "计时" if entry.source == "timer" else "补录",
                 "rate_category": rate.label,
+                "currency": rate.currency,
                 "rate_amount": rate_amount,
             }
         )

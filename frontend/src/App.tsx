@@ -5,10 +5,6 @@ import { EnabledModulesProvider, ModuleGuard } from './modules';
 import { CaseWorkspacePage } from './pages/CaseWorkspacePage';
 import { CasesPage } from './pages/CasesPage';
 
-// P1 原型：内存演示数据，不接后端；入口在案件工作表，明确标注演示。
-const ProgressPrototypePage = lazy(() => import('./progress/ProgressPage'));
-const GraphPrototypePage = lazy(() => import('./graph/GraphPrototypePage'));
-const ClaimsPrototypePage = lazy(() => import('./claims/ClaimsPrototypePage'));
 // P4 真实进度页：复用同一套视图组件，数据来自后端 progress 服务。
 const CaseProgressPage = lazy(() => import('./progress/CaseProgressPage'));
 const CaseReviewInboxPage = lazy(() => import('./pages/CaseReviewInboxPage'));
@@ -53,15 +49,6 @@ export function App() {
           <ModuleGuard module="notes">
             <Suspense fallback={LOADING}><CaseReviewWorkbenchPage /></Suspense>
           </ModuleGuard>
-        } />
-        <Route path="/prototype/progress" element={
-          <Suspense fallback={LOADING}><ProgressPrototypePage /></Suspense>
-        } />
-        <Route path="/prototype/graph" element={
-          <Suspense fallback={LOADING}><GraphPrototypePage /></Suspense>
-        } />
-        <Route path="/prototype/claims" element={
-          <Suspense fallback={LOADING}><ClaimsPrototypePage /></Suspense>
         } />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

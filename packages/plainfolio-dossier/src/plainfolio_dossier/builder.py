@@ -23,13 +23,14 @@ import io
 import ntpath
 import os
 import re
+import sys
 import threading
 import unicodedata
 import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
 
@@ -56,7 +57,7 @@ from reportlab.platypus import LongTable, Paragraph, SimpleDocTemplate, Spacer, 
 
 from . import path_fence
 from .errors import DossierError
-from .models import BindingSpec, DossierResult, DossierSpec
+from .models import BindingSpec, DossierResult, DossierSpec, page_binding_problem
 
 TZ_SHANGHAI = ZoneInfo("Asia/Shanghai")
 
@@ -94,7 +95,6 @@ _REGULAR_FONT_CANDIDATES = (
     "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
     # Windows
     r"C:\Windows\Fonts\simsun.ttc",
-    r"C:\Windows\Fonts\msyh.ttc",
     r"C:\Windows\Fonts\simfang.ttf",
     r"C:\Windows\Fonts\simkai.ttf",
     # Linux
@@ -108,10 +108,28 @@ _BOLD_FONT_CANDIDATES = (
     "/System/Library/Fonts/STHeiti Medium.ttc",
     # Windows
     r"C:\Windows\Fonts\simhei.ttf",
-    r"C:\Windows\Fonts\msyhbd.ttc",
     # Linux
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
 )
+
+_OPENSOURCE_FONT_NAMES: dict[Literal["regular", "bold"], tuple[str, ...]] = {
+    "regular": (
+        "NotoSerifSC-Regular.ttf",
+        "NotoSansSC-Regular.ttf",
+        "NotoSerifCJK-Regular.ttc",
+        "NotoSansCJK-Regular.ttc",
+        "LXGWWenKai-Regular.ttf",
+        "wqy-zenhei.ttc",
+    ),
+    "bold": (
+        "NotoSerifSC-Bold.ttf",
+        "NotoSansSC-Bold.ttf",
+        "NotoSerifCJK-Bold.ttc",
+        "NotoSansCJK-Bold.ttc",
+        "LXGWWenKai-Bold.ttf",
+        "wqy-zenhei.ttc",
+    ),
+}
 
 _WINDOWS_INVALID_CHARS = re.compile(r'[<>:"|?*]')
 _WINDOWS_RESERVED_NAMES = frozenset({
@@ -153,6 +171,57 @@ def safe_name(name: str, fallback: str = "material") -> str:
 
 # --- 字体 -------------------------------------------------------------------
 
+def _font_candidates(kind: Literal["regular", "bold"]) -> tuple[str, ...]:
+    """Return PDF CJK font candidates ordered by explicit override -> open-source -> system fallback."""
+    env_key = "PLAINFOLIO_PDF_FONT_REGULAR" if kind == "regular" else "PLAINFOLIO_PDF_FONT_BOLD"
+    names = _OPENSOURCE_FONT_NAMES[kind]
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def _add(path_str: str) -> None:
+        if path_str and path_str not in seen:
+            seen.add(path_str)
+            candidates.append(path_str)
+
+    override = os.environ.get(env_key, "").strip()
+    if override:
+        _add(override)
+
+    bundled_dir = Path(__file__).resolve().parent / "fonts"
+    for filename in names:
+        _add(str(bundled_dir / filename))
+
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        frozen_dir = Path(meipass) / "plainfolio_dossier" / "fonts"
+        for filename in names:
+            _add(str(frozen_dir / filename))
+
+    os_font_dirs: list[Path] = [
+        Path.home() / "Library" / "Fonts",
+        Path("/Library/Fonts"),
+    ]
+    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app_data:
+        os_font_dirs.append(Path(local_app_data) / "Microsoft" / "Windows" / "Fonts")
+    os_font_dirs.extend([
+        Path(r"C:\Windows\Fonts"),
+        Path("/usr/share/fonts/opentype/noto"),
+        Path("/usr/share/fonts/truetype/noto"),
+        Path("/usr/share/fonts/truetype/wqy"),
+        Path("/usr/share/fonts/noto-cjk"),
+    ])
+    for font_dir in os_font_dirs:
+        for filename in names:
+            _add(str(font_dir / filename))
+
+    fallback = _REGULAR_FONT_CANDIDATES if kind == "regular" else _BOLD_FONT_CANDIDATES
+    for path_str in fallback:
+        _add(path_str)
+
+    return tuple(candidates)
+
+
 def _register_first_ttfont(alias: str, candidates: tuple[str, ...]) -> str | None:
     for path in candidates:
         if not os.path.isfile(path):
@@ -176,11 +245,11 @@ def _ensure_fonts() -> tuple[str, str]:
     with _FONT_LOCK:
         if _FONT_PAIR is not None:
             return _FONT_PAIR
-        regular = _register_first_ttfont("PfdCjkRegular", _REGULAR_FONT_CANDIDATES)
+        regular = _register_first_ttfont("PfdCjkRegular", _font_candidates("regular"))
         if regular is None:
             pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
             regular = "STSong-Light"
-        bold = _register_first_ttfont("PfdCjkBold", _BOLD_FONT_CANDIDATES) or regular
+        bold = _register_first_ttfont("PfdCjkBold", _font_candidates("bold")) or regular
         pdfmetrics.registerFontFamily(
             regular, normal=regular, bold=bold, italic=regular, boldItalic=bold,
         )
@@ -247,6 +316,68 @@ class _ItemAssembly:
 
 def _clean_pdf_bytes_reader(data: bytes) -> PdfReader:
     return PdfReader(io.BytesIO(data))
+
+
+def _page_span(page_start: int | None, page_end: int | None, total: int, *,
+               label: str) -> tuple[int, int]:
+    """Resolve a binding's page range to one-based inclusive ``(start, end)``.
+
+    PDFs and multi-frame images share this rule: an omitted range covers the
+    whole source and an explicit start defaults its end to the same page.  The
+    legality boundary (page < 1, inverted, or end without start) is delegated to
+    :func:`~plainfolio_dossier.models.page_binding_problem` — the exact rule
+    ``validate_manifest`` applies — so an illegal range is refused here, before
+    any page is copied, instead of silently shifting to page 1.
+    """
+    problem = page_binding_problem(page_start, page_end, label=label)
+    if problem is not None:
+        code, message = problem
+        raise DossierError(
+            "invalid_input",
+            message,
+            {"page_start": page_start, "page_end": page_end, "label": label,
+             "issue_code": code},
+        )
+    start = page_start if page_start is not None else 1
+    if page_start is None:
+        end = total
+    else:
+        end = page_end if page_end is not None else start
+    return start, end
+
+
+def _page_has_acroform_widgets(page: PageObject) -> bool:
+    """True when a page carries real AcroForm widget annotations.
+
+    The vector copy path only merges page content, so a filled form's widget
+    appearance/value is dropped and the output renders like the blank form.
+    Such pages must be rendered by PDFium with its form environment enabled.
+    """
+    try:
+        annots = page.get("/Annots")
+    except Exception:
+        return False
+    if annots is None:
+        return False
+    try:
+        annots = annots.get_object()
+    except Exception:
+        pass
+    try:
+        entries = list(annots)
+    except TypeError:
+        return False
+    for annot in entries:
+        try:
+            obj = annot.get_object()
+        except Exception:
+            obj = annot
+        try:
+            if str(obj.get("/Subtype", "")).lstrip("/") == "Widget":
+                return True
+        except Exception:
+            continue
+    return False
 
 
 def _make_stamp_page(width: float, height: float, *, left_text: str, right_text: str) -> PageObject:
@@ -672,14 +803,21 @@ def _place_pdf_page_onto_a4(src_page: PageObject) -> tuple[PageObject, tuple[flo
 
 
 def _rasterize_pdf_page_to_a4(pdf_bytes: bytes, page_index: int) -> tuple[PageObject, tuple[float, float]]:
-    """Fallback renderer using PDFium (under the process-wide lock) when vector merge fails."""
+    """Fallback renderer using PDFium (under the process-wide lock) when vector merge fails.
+
+    ``init_forms()`` must run before any page handle is fetched: PDFium then
+    draws AcroForm widget values in ``render()`` instead of rendering the page
+    as if every field were blank.  A form environment failure propagates so the
+    caller can warn and keep the source PDF rather than silently dropping it.
+    """
     with PDFIUM_LOCK:
         doc = pdfium.PdfDocument(pdf_bytes)
         page = None
         bitmap = None
         try:
+            doc.init_forms()
             page = doc[page_index]
-            bitmap = page.render(scale=180.0 / 72.0)
+            bitmap = page.render(scale=180.0 / 72.0, may_draw_forms=True)
             pil_image = bitmap.to_pil()
         finally:
             if bitmap is not None:
@@ -1115,6 +1253,31 @@ def build_dossier(
             {"group_count": len(spec.groups)},
         )
 
+    # Refuse explicitly illegal page ranges up front, before any page is copied
+    # or split file named.  The verdict comes from page_binding_problem, the same
+    # rule validate_manifest applies, so pre-flight and build cannot disagree
+    # (e.g. a manifest validate rejects for page_invalid must not build).
+    current_group: int | None = None
+    item_no = 0
+    for grp_no, _grp_title, item, item_bindings in ordered:
+        if grp_no != current_group:
+            current_group = grp_no
+            item_no = 0
+        item_no += 1
+        label = f"证据{grp_no}-{item_no}"
+        for binding in item_bindings:
+            problem = page_binding_problem(binding.page_start, binding.page_end, label=label)
+            if problem is None:
+                continue
+            code, message = problem
+            raise DossierError(
+                "invalid_input",
+                message,
+                {"issue_code": code, "item_code": label, "item_title": item.title,
+                 "material_name": binding.material_name, "file_path": str(binding.path),
+                 "page_start": binding.page_start, "page_end": binding.page_end},
+            )
+
     producer = f"{SOFTWARE_NAME} {_software_version(software_version)}"
     place_page, rasterize_page = _render_functions()
 
@@ -1194,8 +1357,7 @@ def build_dossier(
                         continue
 
                     total_src = len(reader.pages)
-                    start_p = b.page_start if b.page_start is not None else 1
-                    end_p = (b.page_end or start_p) if b.page_start is not None else total_src
+                    start_p, end_p = _page_span(b.page_start, b.page_end, total_src, label=code)
                     if start_p > total_src:
                         msg = f"绑定页码（第{start_p}-{end_p}页）超出原件「{b.material_name}」总页数（{total_src}页）。"
                         page, sz = _make_notice_page(
@@ -1214,23 +1376,46 @@ def build_dossier(
 
                     had_failed_page = False
                     for p_idx in range(start_p - 1, end_p):
+                        src_page = reader.pages[p_idx]
+                        is_form_page = _page_has_acroform_widgets(src_page)
+                        placed: PageObject | None = None
+                        sz: tuple[float, float] | None = None
+                        render_error = False
                         try:
-                            placed, sz = place_page(reader.pages[p_idx])
-                        except Exception:
-                            try:
+                            if is_form_page:
+                                # Vector copy only merges page content and drops the
+                                # widget appearance/value, making a filled form render
+                                # exactly like a blank one.  Render form pages through
+                                # PDFium with its form environment instead.
                                 placed, sz = rasterize_page(raw_bytes, p_idx)
-                            except Exception:
-                                had_failed_page = True
+                            else:
+                                placed, sz = place_page(src_page)
+                        except Exception:
+                            if is_form_page:
+                                render_error = True
+                            else:
+                                try:
+                                    placed, sz = rasterize_page(raw_bytes, p_idx)
+                                except Exception:
+                                    render_error = True
+                        if render_error:
+                            had_failed_page = True
+                            if is_form_page:
+                                msg = f"材料「{b.material_name}」第 {p_idx + 1} 页含可填写表单，无法保真渲染表单内容，请在分项材料或本地查看原件。"
+                                heading = f"PDF 表单页渲染失败：{b.material_name}"
+                            else:
                                 msg = f"材料「{b.material_name}」第 {p_idx + 1} 页无法渲染，请在分项材料或本地查看原件。"
-                                placed, sz = _make_notice_page(
-                                    code=code, title=item.title, badge="原件提示页",
-                                    heading=f"PDF 页渲染失败：{b.material_name}",
-                                    lines=[msg],
-                                )
-                                warnings.append(f"{code}：{msg}")
-                                content_pairs.append((placed, sz))
-                                continue
+                                heading = f"PDF 页渲染失败：{b.material_name}"
+                            placed, sz = _make_notice_page(
+                                code=code, title=item.title, badge="原件提示页",
+                                heading=heading,
+                                lines=[msg],
+                            )
+                            warnings.append(f"{code}：{msg}")
+                            content_pairs.append((placed, sz))
+                            continue
                         # _stamp_page clones `placed` via PdfWriter, so `placed` stays independent
+                        assert placed is not None and sz is not None
                         content_pairs.append((placed, sz))
                         standalone_pdf_pages.append(placed)
 
@@ -1249,13 +1434,29 @@ def build_dossier(
                             n_frames = getattr(img, "n_frames", 1)
                             if n_frames > MAX_IMAGE_FRAMES:
                                 raise ValueError(f"Image exceeds max frame limit ({n_frames} > {MAX_IMAGE_FRAMES})")
-                            for frame_idx in range(n_frames):
-                                if n_frames > 1:
-                                    img.seek(frame_idx)
-                                oriented = ImageOps.exif_transpose(img.copy())
-                                placed, sz = _make_a4_image_page(oriented)
-                                frame_content.append((placed, sz))
-                                frame_standalone.append(placed)
+                            start_p, end_p = _page_span(b.page_start, b.page_end, n_frames, label=code)
+                            if start_p > n_frames:
+                                msg = f"绑定页码（第{start_p}-{end_p}页）超出原件「{b.material_name}」总页数（{n_frames}页）。"
+                                page, sz = _make_notice_page(
+                                    code=code, title=item.title, badge="页码越界提示页",
+                                    heading="绑定的页码范围超出原件实际页数",
+                                    lines=[msg],
+                                )
+                                content_pairs.append((page, sz))
+                                warnings.append(f"{code}：{msg}")
+                            else:
+                                if end_p > n_frames:
+                                    warnings.append(
+                                        f"{code}：原件「{b.material_name}」共 {n_frames} 页，已将绑定结束页 {end_p} 自动截断为 {n_frames}。"
+                                    )
+                                    end_p = n_frames
+                                for frame_idx in range(start_p - 1, end_p):
+                                    if n_frames > 1:
+                                        img.seek(frame_idx)
+                                    oriented = ImageOps.exif_transpose(img.copy())
+                                    placed, sz = _make_a4_image_page(oriented)
+                                    frame_content.append((placed, sz))
+                                    frame_standalone.append(placed)
                         content_pairs.extend(frame_content)
                         standalone_pdf_pages.extend(frame_standalone)
                     except (EOFError, OSError, Image.DecompressionBombError, ValueError):

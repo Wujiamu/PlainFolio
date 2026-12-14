@@ -5,6 +5,8 @@ items and bindings participate.  TEST-ONLY synthetic data.
 """
 from __future__ import annotations
 
+import csv
+import io
 import uuid
 
 import pytest

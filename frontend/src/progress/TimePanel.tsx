@@ -4,7 +4,7 @@
  */
 import { useEffect, useMemo, useState } from 'react';
 import type { TimeLog } from './timeLog';
-import type { ProgressNode, ProgressSnapshot } from './types';
+import type { ProgressSnapshot } from './types';
 
 const QUICK_HOURS = [0.25, 0.5, 1, 2];
 

@@ -9,7 +9,7 @@ from PIL import Image
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from .. import models
+from .. import cases, file_format, models
 from ..config import load_settings
 from ..db import begin_write
 from ..errors import ErrorCode, WorkbenchError
@@ -19,13 +19,15 @@ from .base import ParseResult, ParsedUnit
 from .dispatch import IMAGE_EXTENSIONS, parse_file
 from .pdf import PDF_CONFIG, iter_pdf_units, pdf_page_count
 
-PARSER_VERSION = "pipeline-1.0"
+PARSER_VERSION = "pipeline-1.1"
 TERMINAL_UNIT_STATUSES = {"extracted", "ocr_done", "no_text_detected", "failed", "unsupported"}
 
 
 def create_parse_run(session: Session, *, case_id: uuid.UUID, file_version_id: uuid.UUID,
                      force_ocr_pages: list[int] | None = None,
-                     commit: bool = True) -> tuple[uuid.UUID, uuid.UUID]:
+                     commit: bool = True,
+                     retry_of_job_id: uuid.UUID | None = None,
+                     running_job: models.Job | None = None) -> tuple[uuid.UUID, uuid.UUID]:
     """Queue a parse run for a file version.
 
     ``commit=False`` keeps the run and its job inside the caller's transaction.
@@ -34,7 +36,9 @@ def create_parse_run(session: Session, *, case_id: uuid.UUID, file_version_id: u
     job all become visible at one point — otherwise a later failure rolled back
     the version while the job and revision stayed committed.
     """
-    version = session.get(models.FileVersion, file_version_id)
+    begin_write(session)
+    version = session.get(models.FileVersion, file_version_id, with_for_update=True,
+                          populate_existing=True)
     if version is None:
         raise WorkbenchError(ErrorCode.NOT_FOUND, "文件版本不存在",
                              {"file_version_id": str(file_version_id)})
@@ -44,7 +48,7 @@ def create_parse_run(session: Session, *, case_id: uuid.UUID, file_version_id: u
     pages = sorted({int(page) for page in (force_ocr_pages or [])})
     if pages:
         stored = session.get(models.StoredObject, version.stored_object_id)
-        if stored is None or not stored.relative_path.lower().endswith(".pdf"):
+        if stored is None or file_format.version_suffix(session, version, stored) != ".pdf":
             raise WorkbenchError(ErrorCode.INVALID_INPUT, "仅 PDF 支持指定页强制 OCR")
         if any(page < 1 for page in pages):
             raise WorkbenchError(ErrorCode.INVALID_INPUT, "页码必须从 1 开始")
@@ -56,7 +60,8 @@ def create_parse_run(session: Session, *, case_id: uuid.UUID, file_version_id: u
     sequence = 0 if max_sequence is None else max_sequence + 1
     config = {"parser_version": PARSER_VERSION, "quality": dict(PDF_CONFIG),
               "force_ocr_pages": pages}
-    begin_write(session)
+    if retry_of_job_id is not None:
+        config["retry_of_job_id"] = str(retry_of_job_id)
     run = models.ParseRun(
         id=uuid.uuid4(), case_id=case_id, file_version_id=file_version_id,
         parser_version=PARSER_VERSION, config=config, sequence=sequence, status="queued",
@@ -64,11 +69,16 @@ def create_parse_run(session: Session, *, case_id: uuid.UUID, file_version_id: u
     )
     session.add(run)
     session.flush()
-    job = models.Job(
-        id=uuid.uuid4(), case_id=case_id, kind="parse", target_id=run.id,
-        status="queued", total_units=0,
-    )
-    session.add(job)
+    if running_job is None:
+        job = models.Job(
+            id=uuid.uuid4(), case_id=case_id, kind="parse", target_id=run.id,
+            status="queued", total_units=0,
+        )
+        session.add(job)
+    else:
+        job = running_job
+        job.target_id = run.id
+        job.completed_units = job.total_units = 0
     if commit:
         session.commit()
     else:
@@ -78,6 +88,7 @@ def create_parse_run(session: Session, *, case_id: uuid.UUID, file_version_id: u
 
 def reparse(session: Session, *, case_id: uuid.UUID, file_version_id: uuid.UUID,
             force_ocr_pages: list[int] | None = None) -> tuple[uuid.UUID, uuid.UUID]:
+    cases.lock_case_writable(session, case_id)
     return create_parse_run(session, case_id=case_id, file_version_id=file_version_id,
                             force_ocr_pages=force_ocr_pages)
 
@@ -100,7 +111,8 @@ def _unit_counts(units: list[models.ParseUnit]) -> dict[str, int]:
 
 def _iter_units(path: Path, settings, force_pages: set[int],
                 sink: list[ParseResult] | None = None,
-                skip_keys: set[str] | None = None) -> Iterator[ParsedUnit]:
+                skip_keys: set[str] | None = None, *,
+                suffix: str | None = None) -> Iterator[ParsedUnit]:
     """Yield units, collecting the result-level outcome into ``sink``.
 
     Parsers report file-level gaps (page headers, embedded images, charts) on
@@ -109,11 +121,11 @@ def _iter_units(path: Path, settings, force_pages: set[int],
     fully complete.  The result object is handed back through ``sink`` so the
     caller can persist it.
     """
-    suffix = path.suffix.lower()
+    suffix = suffix or path.suffix.lower()
     if suffix == ".pdf":
         yield from iter_pdf_units(path, settings, force_pages or None, skip_keys)
         return
-    result = parse_file(path)
+    result = parse_file(path, suffix=suffix)
     if sink is not None:
         sink.append(result)
     yield from result.units
@@ -212,6 +224,7 @@ def _refresh_coverage(session: Session, run: models.ParseRun, job_id: uuid.UUID,
     used to split those two writes, and a crash in between left a succeeded job
     whose run was never published.
     """
+    begin_write(session)
     units = session.execute(
         select(models.ParseUnit).where(models.ParseUnit.parse_run_id == run.id)
     ).scalars().all()
@@ -277,10 +290,36 @@ def process_parse_job(session_factory: sessionmaker[Session], storage: Storage,
             # finish the job here rather than short-circuiting on the status.
             begin_write(session)
             _publish_active(session, run)
-            job.status = "succeeded" if run.status == "complete" else "failed"
+            job.status = {"complete": "succeeded", "partial": "partial"}.get(run.status, "failed")
             session.commit()
             return run.status
         begin_write(session)
+        if run.parser_version != PARSER_VERSION:
+            # Checkpoint keys and extraction semantics can change at an upgrade.
+            # Keep earlier segments addressable and continue this job on a new run.
+            run.status = "failed"
+            _refresh_coverage(session, run, job.id, commit=False)
+            session.get(models.FileVersion, run.file_version_id, with_for_update=True)
+            newer = session.execute(select(models.ParseRun.id).where(
+                models.ParseRun.file_version_id == run.file_version_id,
+                models.ParseRun.sequence > run.sequence,
+                models.ParseRun.status.in_(("queued", "running", "complete", "partial")),
+            ).limit(1)).scalar_one_or_none()
+            if newer is not None:
+                message = "旧解析断点已由较新的解析请求取代"
+                run.coverage = {**(run.coverage or {}), "warnings": [message]}
+                job.status = "failed"
+                job.error = message
+                session.commit()
+                return "failed"
+            run.coverage = {**(run.coverage or {}), "warnings": ["解析规则更新，任务已转入新的解析版本"]}
+            retry_of = run.config.get("retry_of_job_id")
+            replacement, _ = create_parse_run(
+                session, case_id=run.case_id, file_version_id=run.file_version_id,
+                force_ocr_pages=run.config.get("force_ocr_pages"), commit=False, running_job=job,
+                retry_of_job_id=uuid.UUID(retry_of) if retry_of else None,
+            )
+            run = session.get(models.ParseRun, replacement)
         run.status = "running"
         job.status = "running"
         job.error = None
@@ -288,6 +327,7 @@ def process_parse_job(session_factory: sessionmaker[Session], storage: Storage,
         version = session.get(models.FileVersion, run.file_version_id)
         stored = session.get(models.StoredObject, version.stored_object_id)
         path = storage.managed_path(stored.relative_path)
+        suffix = file_format.version_suffix(session, version, stored)
         if not storage.verify(stored.relative_path, stored.sha256, stored.size):
             stored.integrity_status = "integrity_error"
             _finish(session, run, job, "failed", "原件校验失败，拒绝解析")
@@ -310,7 +350,7 @@ def process_parse_job(session_factory: sessionmaker[Session], storage: Storage,
         done_keys = {unit.unit_key for unit in existing
                      if unit.status in TERMINAL_UNIT_STATUSES}
         _refresh_coverage(session, run, job.id)
-        total_hint = _total_hint(path)
+        total_hint = _total_hint(path, suffix=suffix)
         processed = 0
         results: list[ParseResult] = []
         # Pages that already have a usable result in the base run and were not
@@ -323,7 +363,7 @@ def process_parse_job(session_factory: sessionmaker[Session], storage: Storage,
             base_keys = session.execute(
                 select(models.ParseUnit.unit_key).where(
                     models.ParseUnit.parse_run_id == base_run.id,
-                    models.ParseUnit.status.in_(list(TERMINAL_UNIT_STATUSES)))
+                    models.ParseUnit.status.in_(("extracted", "ocr_done", "no_text_detected")))
             ).scalars().all()
             for key in base_keys:
                 page = _page_of_key(key)
@@ -331,7 +371,7 @@ def process_parse_job(session_factory: sessionmaker[Session], storage: Storage,
                     copy_keys.add(key)
         try:
             for unit in _iter_units(path, settings, force_pages, results,
-                                    skip_keys=done_keys | copy_keys):
+                                    skip_keys=done_keys | copy_keys, suffix=suffix):
                 if unit.unit_key in done_keys:
                     continue
                 _persist_unit(session, run, job.id, unit, total_hint)
@@ -349,6 +389,8 @@ def process_parse_job(session_factory: sessionmaker[Session], storage: Storage,
         except RuntimeError:
             raise
         except WorkbenchError as exc:
+            if exc.code == ErrorCode.MAINTENANCE:
+                raise
             _finish(session, run, job, "failed", exc.message, code=exc.code)
             return "failed"
         except Exception as exc:
@@ -377,8 +419,8 @@ def process_parse_job(session_factory: sessionmaker[Session], storage: Storage,
         session.close()
 
 
-def _total_hint(path: Path) -> int:
-    suffix = path.suffix.lower()
+def _total_hint(path: Path, *, suffix: str | None = None) -> int:
+    suffix = suffix or path.suffix.lower()
     if suffix == ".pdf":
         return pdf_page_count(path)
     if suffix in IMAGE_EXTENSIONS:

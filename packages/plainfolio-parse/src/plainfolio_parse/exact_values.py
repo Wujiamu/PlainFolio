@@ -6,8 +6,7 @@
 * 金额必须带**币种前缀或后缀**（``USD`` / ``CNY`` / ``美元`` / ``元`` …）才算数，
   裸数字不提取，避免把页码、案号、条款号当金额；
 * 同一段文本里先日期、再金额、后编号，先命中者占位，后命中不得重叠；
-* 表格单元格：一个币种单元格只与同行**至多一个**相邻数字单元格配对，优先带小数
-  或千分位的那一个，4 位数且落在 1900–2100 的按年份降权（否则日期会被当金额）。
+* 表格按金额列与币种列配对；无明确表头时仅在同行有可区分的相邻金额时配对。
 """
 from __future__ import annotations
 
@@ -17,17 +16,6 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable
 
-_AMOUNT_PREFIX = {"USD": "USD", "美元": "USD", "CNY": "CNY", "RMB": "CNY", "人民币": "CNY"}
-_AMOUNT_RE = re.compile(
-    r"(?<![\dA-Za-z])"
-    r"(?:(USD|CNY|RMB|人民币|美元)\s*)?"
-    r"(\d[\d,]*(?:\.\d{1,6})?)"
-    r"\s*(万元|万|元|美元)?"
-    r"(?![\d])"
-)
-_DATE_RE = re.compile(r"(?<!\d)(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})日?(?!\d)")
-_CELL_LINE_RE = re.compile(r"^([A-Z]{1,3})(\d+):[ \t]*(.+?)[ \t]*$", re.MULTILINE)
-_TABULAR_NUM_RE = re.compile(r"^(?:.*=>[ \t]*)?(\d[\d,]*(?:\.\d{1,6})?)$")
 _TABULAR_CURRENCIES = {
     "CNY": "CNY", "RMB": "CNY", "人民币": "CNY",
     "USD": "USD", "美元": "USD", "美金": "USD",
@@ -36,6 +24,22 @@ _TABULAR_CURRENCIES = {
     "JPY": "JPY", "日元": "JPY",
     "GBP": "GBP", "英镑": "GBP",
 }
+_CURRENCY_TOKENS = "|".join(_TABULAR_CURRENCIES)
+_SIGNED_NUMBER = r"[+-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]{1,6})?"
+_AMOUNT_RE = re.compile(
+    r"(?<![0-9A-Za-z+-])(?<![0-9][.,])"
+    rf"(?:(?P<prefix>{_CURRENCY_TOKENS})\s*)?"
+    rf"(?P<number>{_SIGNED_NUMBER})(?![0-9]|[.,][0-9])"
+    r"(?:\s*(?P<scale>万))?"
+    rf"(?:\s*(?P<suffix>{_CURRENCY_TOKENS}|元)(?![A-Za-z]))?"
+    ,
+    re.IGNORECASE | re.ASCII,
+)
+_WIDTH_MAP = {**{code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)},
+              ord("−"): "-", ord("　"): " "}
+_DATE_RE = re.compile(r"(?<!\d)(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})日?(?!\d)")
+_CELL_LINE_RE = re.compile(r"^([A-Z]{1,3})(\d+):[ \t]*(.+?)[ \t]*$", re.MULTILINE)
+_TABULAR_NUM_RE = re.compile(_SIGNED_NUMBER)
 _IDENTIFIER_RE = re.compile(
     r"(?<![A-Za-z0-9_-])(?:[A-Za-z]+[-_/]?\d+[A-Za-z0-9\-_/]*|\d{6,})(?![A-Za-z0-9_-])"
 )
@@ -73,8 +77,71 @@ def _overlaps(spans: list[tuple[int, int]], start: int, end: int) -> bool:
                for existing_start, existing_end in spans)
 
 
-def extract_exact_values(text: str) -> list[ExactValueHit]:
+def _amount_from_match(match: re.Match[str]) -> tuple[Decimal, str | None]:
+    prefix = _TABULAR_CURRENCIES.get((match["prefix"] or "").upper())
+    suffix = _TABULAR_CURRENCIES.get((match["suffix"] or "").upper())
+    if prefix is not None and suffix is not None and prefix != suffix:
+        raise ValueError("conflicting currencies")
+    currency = prefix or suffix or ("CNY" if match["suffix"] == "元" else None)
+    amount = Decimal(match["number"].replace(",", ""))
+    if match["scale"]:
+        amount *= Decimal(10000)
+    return amount, currency
+
+
+def parse_amount_text(text: str) -> tuple[Decimal, str | None]:
+    match = _AMOUNT_RE.fullmatch(text.translate(_WIDTH_MAP).strip())
+    if match is None:
+        raise ValueError("invalid amount")
+    return _amount_from_match(match)
+
+
+def _visible_cell_values(text: str, locator: dict[str, Any],
+                         has_value_spans: bool) -> list[tuple[str, str, int, int]]:
+    if has_value_spans:
+        values = []
+        for cell in locator["cells"]:
+            address = re.fullmatch(r"([A-Z]+)(\d+)", cell["cell"])
+            span = cell.get("value_span")
+            if address and span:
+                values.append((address[1], address[2], *span))
+        return values
+    values = []
+    for cell in _CELL_LINE_RE.finditer(text):
+        start = cell.start(3)
+        value = cell[3]
+        if value.startswith("="):
+            if " => " not in value or value.endswith(" (缓存缺失)"):
+                continue
+            start = cell.end(3) - len(value.rsplit(" => ", 1)[1])
+        values.append((cell[1], cell[2], start, cell.end(3)))
+    return values
+
+
+def extract_exact_values(text: str, locator: dict[str, Any] | None = None) -> list[ExactValueHit]:
     """Extract dates, currency amounts and identifiers with original-text spans."""
+    locator = locator or {}
+    normalized = text.translate(_WIDTH_MAP)
+    has_value_spans = locator.get("type") == "xlsx" and any(
+        "value_span" in cell for cell in locator.get("cells", ())
+    )
+    cells = _visible_cell_values(normalized, locator, has_value_spans)
+    headers = locator.get("headers")
+    row_currencies = header_currencies(headers, ((column, normalized[start:end])
+                                                 for column, _, start, end in cells))
+    if has_value_spans:
+        visible = ["|"] * len(normalized)
+        for _, _, start, end in cells:
+            visible[start:end] = normalized[start:end]
+        scan_text = "".join(visible)
+    else:
+        visible = list(normalized)
+        visible_starts = {end: start for _, _, start, end in cells}
+        for cell in _CELL_LINE_RE.finditer(normalized):
+            if cell[3].startswith("="):
+                end = visible_starts.get(cell.end(3), cell.end(3))
+                visible[cell.start(3):end] = "|" * (end - cell.start(3))
+        scan_text = "".join(visible)
     spans: list[tuple[int, int]] = []
     values: list[ExactValueHit] = []
 
@@ -84,42 +151,36 @@ def extract_exact_values(text: str) -> list[ExactValueHit]:
                                     canonical=canonical, amount=amount, currency=currency))
         spans.append((start, end))
 
-    for match in _DATE_RE.finditer(text):
+    for match in _DATE_RE.finditer(scan_text):
         try:
             iso = date(int(match.group(1)), int(match.group(2)), int(match.group(3))).isoformat()
         except ValueError:
             continue
         if not _overlaps(spans, match.start(), match.end()):
-            add(DATE_KIND, match.group(0), match.start(), match.end(), {"date": iso})
+            add(DATE_KIND, text[match.start():match.end()], match.start(), match.end(), {"date": iso})
 
-    for match in _AMOUNT_RE.finditer(text):
-        prefix, number, unit = match.group(1), match.group(2), match.group(3)
-        if not prefix and not unit:
-            continue
+    for match in _AMOUNT_RE.finditer(scan_text):
         try:
-            amount = Decimal(number.replace(",", ""))
-        except InvalidOperation:
+            amount, currency = _amount_from_match(match)
+        except (InvalidOperation, ValueError):
             continue
-        if unit in ("万", "万元"):
-            amount *= Decimal(10000)
-        currency = _AMOUNT_PREFIX.get(prefix or "")
-        if currency is None and (unit in ("元", "万", "万元")):
-            currency = "CNY"
-        if unit == "美元" or prefix == "美元":
-            currency = "USD"
-        if currency is None:
+        if currency is None or _overlaps(spans, match.start(), match.end()):
             continue
-        if _overlaps(spans, match.start(), match.end()):
+        if headers and row_currencies and any(
+            start <= match.start() < end and amount_column_header(headers.get(column, ""))
+            for column, _, start, end in cells
+        ) and row_currencies != {currency}:
             continue
-        add(AMOUNT_KIND, match.group(0).strip(), match.start(), match.end(),
+        add(AMOUNT_KIND, text[match.start():match.end()], match.start(), match.end(),
             {"value": str(amount), "currency": currency}, amount=amount, currency=currency)
 
-    extract_tabular_cell_amounts(text, spans, add)
+    if cells:
+        _extract_tabular_cell_amounts(text, normalized, cells, headers, spans, add)
 
-    for match in _IDENTIFIER_RE.finditer(text):
+    for match in _IDENTIFIER_RE.finditer(scan_text):
         if _overlaps(spans, match.start(), match.end()):
             continue
-        add(IDENTIFIER_KIND, match.group(0), match.start(), match.end(),
+        add(IDENTIFIER_KIND, text[match.start():match.end()], match.start(), match.end(),
             {"value": match.group(0)})
 
     return values
@@ -133,52 +194,66 @@ def parse_tabular_currency(cell_val: str) -> str | None:
     return _TABULAR_CURRENCIES.get(text.upper()) or _TABULAR_CURRENCIES.get(text)
 
 
-def extract_tabular_cell_amounts(
-    text: str, spans: list[tuple[int, int]],
-    add: Callable[..., None],
+def amount_column_header(value: str) -> bool:
+    name = value.casefold()
+    if any(term in name for term in ("编号", "账号", "尾号", "比例", "税率", "日期", "数量")):
+        return False
+    return any(term in name for term in (
+        "金额", "价款", "amount", "实际支付", "实际收到", "实收", "实付",
+    ))
+
+
+def currency_column_header(value: str) -> bool:
+    return value.strip().casefold() in {"币种", "币别", "结算币种", "交易币种", "货币", "currency", "currency code"}
+
+
+def header_currencies(headers, cells) -> set[str]:
+    if not headers:
+        return set()
+    return {currency for column, value in cells
+            if currency_column_header(headers.get(column, ""))
+            and (currency := parse_tabular_currency(value)) is not None}
+
+
+def _extract_tabular_cell_amounts(
+    text: str, normalized: str, cells: list[tuple[str, str, int, int]],
+    headers: dict[str, str] | None, spans: list[tuple[int, int]], add: Callable[..., None],
 ) -> None:
-    """Pair each currency spreadsheet cell with at most one adjacent numeric cell on the same row."""
-    cells = list(_CELL_LINE_RE.finditer(text))
-    if len(cells) < 2:
+    if len(header_currencies(headers, ((column, normalized[start:end])
+                                       for column, _, start, end in cells))) > 1:
         return
     used_cell_indices: set[int] = set()
-    for c_idx, cell_match in enumerate(cells):
-        currency = parse_tabular_currency(cell_match.group(3))
-        if currency is None:
+    for c_idx, (column, row, start, end) in enumerate(cells):
+        currency = parse_tabular_currency(normalized[start:end])
+        if currency is None or (headers and not currency_column_header(headers.get(column, ""))):
             continue
-        row_id = cell_match.group(2)
-        candidates: list[tuple[tuple[int, int, int], int, re.Match[str], re.Match[str]]] = []
-        # Check left (amount | currency) first, then right (currency | amount), preferring decimal/comma format.
-        for side_rank, n_idx in enumerate((c_idx - 1, c_idx + 1)):
+        candidates = []
+        neighbors = range(len(cells)) if headers else (c_idx - 1, c_idx + 1)
+        for n_idx in neighbors:
             if not (0 <= n_idx < len(cells)) or n_idx in used_cell_indices:
                 continue
-            neighbor = cells[n_idx]
-            if neighbor.group(2) != row_id:
+            n_column, n_row, n_start, n_end = cells[n_idx]
+            if n_row != row or (headers and not amount_column_header(headers.get(n_column, ""))):
                 continue
-            num_match = _TABULAR_NUM_RE.fullmatch(neighbor.group(3))
-            if num_match is None:
+            number = normalized[n_start:n_end].strip()
+            if not _TABULAR_NUM_RE.fullmatch(number):
                 continue
-            raw_num = num_match.group(1)
-            num_start = neighbor.start(3) + num_match.start(1)
-            num_end = neighbor.start(3) + num_match.end(1)
-            if _overlaps(spans, num_start, num_end):
+            if _overlaps(spans, n_start, n_end):
                 continue
-            format_score = 0 if ("." in raw_num or "," in raw_num) else 1
-            year_penalty = 1 if (format_score == 1 and len(raw_num) == 4 and 1900 <= int(raw_num) <= 2100) else 0
-            candidates.append(((format_score, year_penalty, side_rank), n_idx, neighbor, num_match))
-        if not candidates:
+            has_money_format = "." in number or "," in number
+            if not headers and not has_money_format and len(cells) > 2:
+                continue
+            candidates.append((n_idx, n_start, n_end, number))
+        if len(candidates) != 1:
             continue
-        candidates.sort(key=lambda item: item[0])
-        _, chosen_idx, chosen_cell, chosen_num = candidates[0]
-        raw_num = chosen_num.group(1)
-        num_start = chosen_cell.start(3) + chosen_num.start(1)
-        num_end = chosen_cell.start(3) + chosen_num.end(1)
-        try:
-            amount = Decimal(raw_num.replace(",", ""))
-        except InvalidOperation:
-            continue
+        chosen_idx, num_start, num_end, number = candidates[0]
+        amount = Decimal(number.replace(",", ""))
+        if headers:
+            heading = headers.get(cells[chosen_idx][0], "").translate(_WIDTH_MAP)
+            if re.search(r"(?:\(|单位\s*:?\s*)\s*万", heading) or "万元" in heading:
+                amount *= Decimal(10000)
         used_cell_indices.add(chosen_idx)
-        add(AMOUNT_KIND, raw_num, num_start, num_end,
+        add(AMOUNT_KIND, text[num_start:num_end], num_start, num_end,
             {"value": str(amount), "currency": currency}, amount=amount, currency=currency)
 
 

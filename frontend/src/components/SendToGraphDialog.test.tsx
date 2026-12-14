@@ -379,6 +379,7 @@ describe('SendToGraphDialog', () => {
         file_version_id: 'fv-1',
         display_name: '回单.pdf',
         page: 1,
+        frame: null,
         kind: 'interpretation',
         author: 'human',
         body: '备注内容',

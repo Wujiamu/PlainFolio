@@ -326,7 +326,8 @@ def test_mcp_insert_fragment_before_node(db):
         session.close()
     snap = mcp_server.get_progress(case_id)
     pretrial = next(n for n in snap["nodes"] if n["title"] == "诉前准备")
-    result = mcp_server.progress_insert_fragment(case_id, "second-instance", before_node_id=pretrial["id"])
+    result = mcp_server.progress_insert_fragment(
+        case_id, "second-instance", before_node_id=pretrial["id"], request_key="second-before-pretrial")
     roots = sorted([n for n in result["nodes"] if n["parent_id"] is None], key=lambda n: n["position"])
     titles = [n["title"] for n in roots]
     assert titles.index("二审") < titles.index("诉前准备")

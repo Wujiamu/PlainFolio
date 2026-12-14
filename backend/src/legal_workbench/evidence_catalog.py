@@ -337,6 +337,18 @@ def resolve_labels(session: Session, case_id: uuid.UUID,
                 material_title="", page=page, text_excerpt=excerpt,
                 source_ref=source_ref, file_version_id=file_version_id)
             continue
+        # 正式证据绑定与法院包均以材料原件为准：来源解析到工作版（或任何非原件
+        # 文件版本）时，其页码与新增内容只对该版本成立，按「材料+页」套用原件
+        # 证据号会把工作版新增内容错认成原件证据。此时只保留材料、页码与片段
+        # 引用供阅读，编号留空显示「未编号」。同原件的历史解析（含被取代的旧
+        # 解析）仍严格保留引用与证据号，因此只比较文件版本是否等于原件。
+        if file_version_id is None or file_version_id != material.original_file_version_id:
+            result[str(source.id)] = ResolvedLabelOut(
+                labels=[], text=f"{material.display_name}（未编号）",
+                material_id=material_id, material_title=material.display_name,
+                page=page, text_excerpt=excerpt,
+                source_ref=source_ref, file_version_id=file_version_id)
+            continue
         item_ids = {
             str(binding.item_id) for binding in confirmed_bindings
             if binding.material_id == material_id and _covers(binding, page)
@@ -356,13 +368,28 @@ def resolve_labels(session: Session, case_id: uuid.UUID,
     return result
 
 
+def _page_range_text(page_start: int | None, page_end: int | None) -> str:
+    """单页只显示页码，不能输出 ``5-None``；两端为空才是「全部」。"""
+    if page_start is None:
+        return "全部"
+    if page_end is None or page_end == page_start:
+        return str(page_start)
+    return f"{page_start}-{page_end}"
+
+
 def export_catalog_csv(session: Session, case_id: uuid.UUID) -> str:
-    """CSV for the working draft; numbering is resolved, never copied from rows."""
+    """CSV for the working draft; numbering is resolved, never copied from rows.
+
+    Provenance columns only list *confirmed* bindings: a rejected or pending
+    proposal must not sit beside a confirmed binding as if it were an already
+    accepted source.  Single-page ranges print the page number alone, never
+    ``5-None``.
+    """
     catalog = get_catalog(session, case_id)
     materials = {str(row.id): row.display_name for row in catalog.materials}
     bindings_by_item: dict[str, list[EvidenceBindingOut]] = {}
     for binding in catalog.bindings:
-        if binding.removed_at is None:
+        if binding.removed_at is None and binding.review_state == "confirmed":
             bindings_by_item.setdefault(str(binding.item_id), []).append(binding)
     buffer = io.StringIO()
     writer = csv.writer(buffer)
@@ -379,8 +406,7 @@ def export_catalog_csv(session: Session, case_id: uuid.UUID) -> str:
             bound = bindings_by_item.get(str(item.id), [])
             names = "；".join(materials.get(str(b.material_id), "（材料已不存在）") for b in bound)
             pages = "；".join(
-                f"{b.page_start}-{b.page_end}" if b.page_start is not None
-                else "全部" for b in bound)
+                _page_range_text(b.page_start, b.page_end) for b in bound)
             writer.writerow([
                 group_no, group.title, index, catalog.numbers.get(str(item.id), ""),
                 item.title, item.purpose or "", names, pages, item.review_state,

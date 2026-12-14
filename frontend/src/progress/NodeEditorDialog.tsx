@@ -31,6 +31,8 @@ export function NodeEditorDialog({ mode, node, kind, parentId, rules, onClose, o
   const [note, setNote] = useState(mode === 'edit' ? node!.note ?? '' : '');
   const [dateStart, setDateStart] = useState(mode === 'edit' ? node!.date_start ?? '' : '');
   const [dateEnd, setDateEnd] = useState(mode === 'edit' ? node!.date_end ?? '' : '');
+  // 期限同步是显式选择：勾选后该节点日期写入案件期限（已有自动关联则跟随更新）。
+  const [syncDeadline, setSyncDeadline] = useState(false);
   const [baseRevision, setBaseRevision] = useState(mode === 'edit' ? node!.revision : 0);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -46,6 +48,7 @@ export function NodeEditorDialog({ mode, node, kind, parentId, rules, onClose, o
     setNote(node.note ?? '');
     setDateStart(node.date_start ?? '');
     setDateEnd(node.date_end ?? '');
+    setSyncDeadline(false);
     setBaseRevision(node.revision);
     setError('');
   }
@@ -60,12 +63,14 @@ export function NodeEditorDialog({ mode, node, kind, parentId, rules, onClose, o
     const changes: NodeChanges = {
       title: effectiveTitle, state, note: note || null,
       date_start: dateStart || null, date_end: dateEnd || null,
+      ...(syncDeadline ? { sync_deadline: true } : {}),
     };
     const command: ProgressCommand = mode === 'edit'
       ? { type: 'update_node', node_id: node!.id, expected_revision: baseRevision, changes }
       : { type: 'add_node', parent_id: parentId ?? null, kind: effectiveKind,
           title: effectiveTitle, state, note: note || null,
-          date_start: dateStart || null, date_end: dateEnd || null };
+          date_start: dateStart || null, date_end: dateEnd || null,
+          ...(syncDeadline ? { sync_deadline: true } : {}) };
     // 审查 02：等待本次命令真正完成，再决定关闭或保留草稿。
     setSubmitting(true);
     setError('');
@@ -148,6 +153,11 @@ export function NodeEditorDialog({ mode, node, kind, parentId, rules, onClose, o
               onChange={(event) => setDateEnd(event.target.value)} />
           </label>
         </div>
+        <label className="completed-label">
+          <input type="checkbox" checked={syncDeadline}
+            onChange={(event) => setSyncDeadline(event.target.checked)} />
+          同步到案件期限（按本节点单独一条，不影响手工登记的期限）
+        </label>
         {error ? <p role="alert" className="progress-error">错误：{error}</p> : null}
         {externalUpdate && !error ? <p className="muted">注意：该节点已被外部更新，保存可能冲突。</p> : null}
         <div className="work-actions">

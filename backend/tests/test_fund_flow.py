@@ -242,6 +242,23 @@ def test_unpriced_edges_are_listed_and_excluded_from_sums():
     assert result["total_included_edges"] == 3
 
 
+def test_undirected_unpriced_edge_reports_both_and_stays_out_of_net():
+    """无向且未填金额：两个清单都列出，但绝不进入任何净额。"""
+    result = analyze_fund_flows([
+        _edge("e1", "A", "B", None, directed=False),
+        _edge("e2", "A", "B", 100),
+    ])
+    cny = result["currencies"]["CNY"]
+    assert "e1" in cny["undirected_edge_ids"]
+    assert "e1" in cny["unpriced_edge_ids"]
+    balances = _balances(cny)
+    assert balances["A"]["outflow_cents"] == 100
+    assert balances["B"]["inflow_cents"] == 100
+    # 无向边即便与有价边同端点，也不把自身金额计入净额（此处本无金额）。
+    assert _flows(cny)[("A", "B")]["total_cents"] == 100
+    assert sum(row["net_cents"] for row in cny["entity_balances"]) == 0
+
+
 # ------------------------------------------------------------------ amounts
 
 def test_large_integer_cents_keep_full_precision():

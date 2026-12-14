@@ -1,4 +1,9 @@
-"""Deterministic read-only graph queries over the current same-case index."""
+"""基于同案确定性索引的关系图只读辅助查询服务。
+
+提供主体共现检索、片段内主体高亮提示、语料解析与引用覆盖矩阵、孤立规范机构名发现、
+高置信共享标识桥接（手机号/统一社会信用代码/银行账号/邮箱）、程序化主体/别名候选提取、
+材料影响范围反查及图谱结构洞审计入口；全部为确定性只读查询，不修改图谱写状态。
+"""
 from __future__ import annotations
 
 from collections import defaultdict
@@ -99,6 +104,11 @@ def _terms(values: list[str]) -> list[str]:
 
 
 def _entity_matches(text: str, terms_by_entity: dict[UUID, list[str]]) -> dict[UUID, list[str]]:
+    """在归一化文本中按字符占用优先长词匹配已登记主体及别名。
+
+    同一段字符位置只能归属最长且无歧义的主体，避免短别名嵌套在另一主体全称中产生误命中；
+    不同主体拥有等长重叠词时视为歧义并放弃归属。
+    """
     # An exact repeated mention can support both sides only with independent
     # identifiable occurrences. A short alias inside another entity's full name
     # does not by itself identify an additional party.
@@ -171,6 +181,7 @@ def _related_scope(segment: models.Segment) -> tuple[str, UUID, str | int] | Non
 
 def _fragments(session: Session, case_id: UUID, rows: dict,
                matches: dict[UUID, list[str]]) -> dict[UUID, AssistSegment]:
+    """将候选片段批处理装配为包含定位、证据编号标签、金额/日期精确值及命中词条的视图。"""
     refs = [models.GraphSource(id=segment_id, case_id=case_id, segment_id=segment_id)
             for segment_id in rows]
     citations = evidence_catalog.resolve_labels(session, case_id, refs)
@@ -200,6 +211,11 @@ def _fragments(session: Session, case_id: UUID, rows: dict,
 def find_entity_cooccurrences(session: Session, case_id: UUID, entity_a_id: UUID,
                               entity_b_id: UUID, scope: SearchScope = SearchScope.ORIGINALS,
                               limit: int = 50) -> CooccurrenceOutput:
+    """在指定案卷范围内检索两个主体的同片段或同页/同表共现证据。
+
+    仅支持原件（originals）或工作副本（working），过滤双方共享词条以避免自共现；
+    优先返回同片段命中，其次按同页或同工作表补齐至 ``limit`` 上限。
+    """
     if not 1 <= limit <= 100:
         raise WorkbenchError(ErrorCode.INVALID_INPUT, "请选择两个不同主体并指定有效的返回数量")
     if scope not in (SearchScope.ORIGINALS, SearchScope.WORKING):
@@ -268,6 +284,7 @@ def find_entity_cooccurrences(session: Session, case_id: UUID, entity_a_id: UUID
 
 
 def match_entities_in_segment(session: Session, case_id: UUID, segment_id: UUID) -> SegmentHints:
+    """扫描单个活跃片段，返回其精确值、引用信息与命中的已确认图谱主体列表。"""
     cases.lock_case_shared(session, case_id)
     segment = session.get(models.Segment, segment_id)
     if segment is None:
@@ -513,6 +530,7 @@ def _segment_excerpt(
     segment: models.Segment, norm_start: int = 0, norm_end: int = 0, *,
     needle: str | None = None, radius: int = _EXCERPT_RADIUS,
 ) -> str:
+    """按归一化偏移映射（或原文子串回退）截取目标前后 ``radius`` 个字符的上下文摘录。"""
     text = segment.text or ""
     if not text:
         return ""
@@ -569,7 +587,7 @@ def _resolve_ref_material_ids(
     session: Session, case_id: UUID,
     rows: list[tuple[UUID | None, UUID | None, UUID | None]],
 ) -> set[UUID]:
-    """Resolve (material_id, segment_id, annotation_id) tuples to material_ids."""
+    """将 ``(material_id, segment_id, annotation_id)`` 三元组批量解析回同案材料 ID 集合。"""
     direct_materials = {mid for mid, _, _ in rows if mid is not None}
     segment_ids = {sid for _, sid, _ in rows if sid is not None}
     annotation_ids = {aid for _, _, aid in rows if aid is not None}
@@ -598,6 +616,7 @@ def _resolve_ref_material_ids(
 def _referenced_kinds_by_material(
     session: Session, case_id: UUID, graph_id: UUID | None,
 ) -> dict[UUID, list[str]]:
+    """统计同案各材料被图谱来源、有效证据绑定、人工标注及诉请金额引用的类别清单。"""
     by_material: dict[UUID, set[str]] = defaultdict(set)
 
     # 1. GraphSource (optionally scoped to one graph_id)
@@ -710,7 +729,7 @@ def _material_bucket(cov: Coverage, ref_kinds: list[str]) -> CorpusMaterialStatu
 def get_corpus_coverage_matrix(
     session: Session, case_id: UUID, graph_id: UUID | None = None,
 ) -> CorpusCoverageMatrix:
-    """Compute per-material parsing and citation coverage matrix for a case."""
+    """按材料分类与四态桶位计算全案语料的解析及图谱/证据/标注/诉请引用覆盖矩阵。"""
     cases.lock_case_shared(session, case_id)
     if graph_id is not None:
         graph._graph_or_error(session, case_id, graph_id)
@@ -788,7 +807,7 @@ def get_corpus_coverage_matrix(
 def find_orphan_orgs(
     session: Session, case_id: UUID, min_mentions: int = 2,
 ) -> list[OrphanOrgCandidate]:
-    """Find strict-suffix organizations mentioned frequently in originals that are missing from graph."""
+    """扫描原件索引，找出高频出现但尚未加入当前图谱主体或别名的规范机构名称候选。"""
     if min_mentions < 1:
         raise WorkbenchError(ErrorCode.INVALID_INPUT, "最小提及次数必须大于等于 1")
     cases.lock_case_shared(session, case_id)
@@ -856,7 +875,7 @@ def _extract_identifiers_from_text(norm_text: str) -> list[tuple[str, str, int, 
 
 
 def find_identifier_bridges(session: Session, case_id: UUID) -> list[IdentifierBridge]:
-    """Detect high-confidence shared identifiers bridging materials or graph entities."""
+    """识别跨多份原件或多主体共享的高置信联系标识（手机号、信用代码、银行账号、邮箱）。"""
     cases.lock_case_shared(session, case_id)
 
     entities, aliases = _active_entities_and_aliases(session, case_id)
@@ -947,7 +966,7 @@ def find_identifier_bridges(session: Session, case_id: UUID) -> list[IdentifierB
 def audit_graph_gaps(
     session: Session, case_id: UUID, graph_id: UUID | None = None, min_mentions: int = 2,
 ) -> GraphAuditOutput:
-    """Run coverage matrix, orphan organization, and identifier bridge audits together."""
+    """联合执行语料覆盖矩阵、孤立机构发现与共享标识桥接三项图谱缺口审计。"""
     if min_mentions < 1:
         raise WorkbenchError(ErrorCode.INVALID_INPUT, "最小提及次数必须大于等于 1")
     cov = get_corpus_coverage_matrix(session, case_id, graph_id=graph_id)
@@ -993,7 +1012,7 @@ def _org_stem(name: str) -> str:
 
 
 def _derive_short_forms(full_name: str) -> list[str]:
-    """Generate plausible Chinese short org forms from a full strict-suffix org name."""
+    """根据完整规范机构名称推导出合理的中文简称候选（如去行政区划、取字号+公司/律所）。"""
     if not _STRICT_ORG_SUFFIX_END_RE.search(full_name):
         return []
     forms: list[str] = []
@@ -1083,7 +1102,11 @@ def _clean_alias(raw: str) -> str | None:
 def extract_entity_alias_candidates(
     session: Session, case_id: UUID, material_ids: list[UUID] | None = None,
 ) -> EntityCandidateOutput:
-    """Programmatically extract entity and alias candidates from active original segments."""
+    """从原件活动片段中确定性提取主体、拟议诉讼角色、简称别名及原文出处样本。
+
+    分两轮处理：先抽取文书落款/首部当事人、合同「以下简称」定义及行内规范机构名；
+    再对短机构名向唯一全称聚类合并，并回扫无歧义简称提及次数；已登记同名别名自动过滤。
+    """
     cases.lock_case_shared(session, case_id)
     if material_ids is not None:
         for mid in material_ids:
@@ -1135,6 +1158,7 @@ def extract_entity_alias_candidates(
         norm_end: int = 0,
         count_mention: bool = True,
     ) -> str | None:
+        """登记一次主体提及、拟议角色、别名与出处样本，返回归一化后的主体键。"""
         cleaned_name = _compact_cjk(raw_name).strip(" \t\r\n,，。;；:：、")
         if len(cleaned_name) < 2 or cleaned_name in _NON_ALIAS_TERMS:
             return None
@@ -1416,6 +1440,23 @@ class TopologyAuditOutput(Contract):
     findings: list[TopologyFindingOut]
 
 
+def _impact_binding_covers(page: int | None, page_start: int | None,
+                           page_end: int | None) -> bool:
+    """Whether a confirmed catalog binding precisely covers a source location.
+
+    A binding without pages covers the whole material.  A page-scoped binding
+    only covers sources on those pages; a source without a page cannot be
+    attributed to a page range, so it stays corroboration elsewhere instead of
+    being counted as this binding's basis (same rule as the catalog labels,
+    tightened for page ranges).
+    """
+    if page_start is None:
+        return True
+    if page is None:
+        return False
+    return page_start <= page <= (page_end or page_start)
+
+
 def analyze_material_impact(
     session: Session,
     case_id: UUID,
@@ -1424,13 +1465,21 @@ def analyze_material_impact(
     evidence_item_id: UUID | None = None,
     graph_id: UUID | None = None,
 ) -> MaterialImpactOutput:
-    """P2-G2: Reverse-lookup affected graph edges for a material or evidence item."""
+    """反查指定材料或已确认证据条目所支撑的关系边，区分孤证（sole）与多源印证（corroborated）。
+
+    在案件共享锁下读取目录与图谱来源：指定材料时按整份材料口径，指定证据条目时仅认已确认且有编号条目的绑定页段；
+    同一材料不同页或无页出处视为独立印证来源，避免重复计数。
+    """
     if material_id is None and evidence_item_id is None:
         raise WorkbenchError(ErrorCode.INVALID_INPUT, "请至少指定 material_id 或 evidence_item_id")
     if session.get(models.Case, case_id) is None:
         raise WorkbenchError(ErrorCode.NOT_FOUND, "案件不存在", {"case_id": str(case_id)})
+    # Same read serialization point as the catalog and coverage matrix: catalog
+    # numbers and graph sources come from one committed state.
+    cases.lock_case_shared(session, case_id)
 
     target_material_ids: set[UUID] = set()
+    target_ranges: list[tuple[UUID, int | None, int | None]] = []
     if material_id is not None:
         mat = session.get(models.Material, material_id)
         if mat is None:
@@ -1438,6 +1487,7 @@ def analyze_material_impact(
         if mat.case_id != case_id:
             raise WorkbenchError(ErrorCode.CASE_MISMATCH, "材料不属于该案件", {"material_id": str(material_id)})
         target_material_ids.add(material_id)
+        target_ranges.append((material_id, None, None))
 
     if evidence_item_id is not None:
         item = session.get(models.EvidenceItem, evidence_item_id)
@@ -1445,14 +1495,21 @@ def analyze_material_impact(
             raise WorkbenchError(ErrorCode.NOT_FOUND, "证据条目不存在", {"evidence_item_id": str(evidence_item_id)})
         if item.case_id != case_id:
             raise WorkbenchError(ErrorCode.CASE_MISMATCH, "证据条目不属于该案件", {"evidence_item_id": str(evidence_item_id)})
-        bound_ids = session.execute(
-            select(models.EvidenceItemBinding.material_id).where(
-                models.EvidenceItemBinding.case_id == case_id,
-                models.EvidenceItemBinding.item_id == evidence_item_id,
-                models.EvidenceItemBinding.removed_at.is_(None),
-            )
-        ).scalars().all()
-        target_material_ids.update(bound_ids)
+        # Same confirmed-catalog rule as the evidence labels: only numbered items
+        # with confirmed, non-removed bindings are a formal basis.  Pending drafts
+        # and removed bindings never count.
+        confirmed_groups, confirmed_items, confirmed_bindings = (
+            evidence_catalog.confirmed_catalog_rows(session, case_id))
+        numbers, _group_numbers = evidence_catalog.compute_numbers(
+            confirmed_groups, confirmed_items)
+        for binding in confirmed_bindings:
+            if (binding.item_id != evidence_item_id
+                    or binding.removed_at is not None
+                    or binding.review_state != "confirmed"
+                    or str(binding.item_id) not in numbers):
+                continue
+            target_material_ids.add(binding.material_id)
+            target_ranges.append((binding.material_id, binding.page_start, binding.page_end))
 
     edge_filter: set[UUID] | None = None
     if graph_id is not None:
@@ -1493,37 +1550,38 @@ def analyze_material_impact(
         )
     ).scalars().all()
 
-    seg_ids = {s.segment_id for s in sources if s.segment_id is not None}
-    seg_to_mat: dict[UUID, UUID] = {}
-    if seg_ids:
-        seg_rows = session.execute(
-            select(models.Segment.id, models.FileVersion.material_id)
-            .join(models.ParseRun, models.Segment.parse_run_id == models.ParseRun.id)
-            .join(models.FileVersion, models.ParseRun.file_version_id == models.FileVersion.id)
-            .where(
-                models.Segment.case_id == case_id,
-                models.Segment.id.in_(seg_ids),
-            )
-        ).all()
-        seg_to_mat = {sid: mid for sid, mid in seg_rows}
-
-    rel_materials: dict[UUID, set[UUID]] = defaultdict(set)
+    # Resolve every source with the catalog's own rule (segment page, annotation
+    # page, whole material) so impact and labels never disagree.  One basis is
+    # one distinct (material, page): duplicates in the same place never inflate
+    # the count, and another page of the same material stays independent.
+    rel_bases: dict[UUID, set[tuple[UUID, int | None]]] = defaultdict(set)
     for src in sources:
         if src.relation_id is None:
             continue
-        mat_id = src.material_id or (seg_to_mat.get(src.segment_id) if src.segment_id else None)
-        if mat_id is not None:
-            rel_materials[src.relation_id].add(mat_id)
+        material_ref, page, _excerpt, _version, _ref = evidence_catalog._locate_source(
+            session, src)
+        if material_ref is not None:
+            rel_bases[src.relation_id].add((material_ref, page))
+
+    def _is_target(location: tuple[UUID, int | None]) -> bool:
+        mat_id, page = location
+        return any(
+            mat_id == target_mid and _impact_binding_covers(page, page_start, page_end)
+            for target_mid, page_start, page_end in target_ranges
+        )
 
     edges: list[MaterialImpactEdge] = []
     for rel in relations:
         if edge_filter is not None and rel.id not in edge_filter:
             continue
-        mids = rel_materials.get(rel.id, set())
-        if not (mids & target_material_ids):
+        bases = rel_bases.get(rel.id, set())
+        if not any(_is_target(location) for location in bases):
             continue
-        other_mids = mids - target_material_ids
-        dependency: Literal["sole", "corroborated"] = "sole" if not other_mids else "corroborated"
+        # A different page (or a page-less source of the same material) is an
+        # independent basis, so it corroborates instead of being folded in.
+        other_sources = sum(1 for location in bases if not _is_target(location))
+        dependency: Literal["sole", "corroborated"] = (
+            "sole" if not other_sources else "corroborated")
         edges.append(MaterialImpactEdge(
             relation_id=rel.id,
             from_entity_id=rel.from_entity_id,
@@ -1534,7 +1592,7 @@ def analyze_material_impact(
             label=rel.label,
             credibility=rel.credibility,
             dependency=dependency,
-            other_source_count=len(other_mids),
+            other_source_count=other_sources,
         ))
 
     edges.sort(key=lambda item: (0 if item.dependency == "sole" else 1, str(item.relation_id)))
@@ -1555,7 +1613,10 @@ def audit_structural_holes(
     graph_id: UUID | None = None,
     large_fund_cents: int = 10_000_000,
 ) -> TopologyAuditOutput:
-    """P2-G3: Run deterministic structural-hole audit on the active case/graph topology."""
+    """对案件全图或指定子图执行确定性拓扑结构洞审计。
+
+    汇总有效主体、有效关系及关系出处计数后委托 :func:`graph_topology_audit.audit_graph_topology` 执行判定。
+    """
     if session.get(models.Case, case_id) is None:
         raise WorkbenchError(ErrorCode.NOT_FOUND, "案件不存在", {"case_id": str(case_id)})
 
@@ -1622,6 +1683,7 @@ def audit_structural_holes(
             "kind": r.kind,
             "credibility": r.credibility,
             "amount_cents": (r.attrs or {}).get("amount_cents"),
+            "currency": (r.attrs or {}).get("currency"),
             "source_count": source_counts.get(r.id, 0),
             "removed_at": None,
         }

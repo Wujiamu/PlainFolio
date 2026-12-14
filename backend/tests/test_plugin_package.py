@@ -713,6 +713,7 @@ def test_launcher_runs_end_to_end_against_a_mock_workbench(tmp_path):
     home = tmp_path / "workbench"
     module_dir = home / "backend" / "src" / "legal_workbench"
     module_dir.mkdir(parents=True)
+    (module_dir / "__init__.py").touch()
     (module_dir / "mcp_server.py").write_text(
         "import os, sys\n"
         "print('MOCK-MCP-READY', file=sys.stderr)\n"

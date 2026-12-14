@@ -128,47 +128,46 @@ def _parse_case_ids(values: object) -> tuple[uuid.UUID, ...] | None:
 
 
 def _read_policy_file(target: Path) -> AccessPolicy | None:
-    """Return the file policy, or ``None`` when absent or unusable.
-
-    Anything unexpected (missing, truncated, wrong types, an unknown mode) is
-    reported as "no usable file" so the caller falls back to ``deny_all``.  A
-    policy file is the only thing that can widen access, so it must never be
-    interpreted leniently.
-    """
+    """Treat a missing file separately from an invalid persisted decision."""
+    invalid = AccessPolicy(mode=DENY_ALL, source=SOURCE_INVALID_CONFIG)
     try:
         raw = target.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+    except FileNotFoundError:
         return None
+    except (OSError, UnicodeDecodeError):
+        return invalid
     try:
         data = json.loads(raw)
     except (TypeError, ValueError):
-        return None
+        return invalid
     if not isinstance(data, dict):
-        return None
+        return invalid
     # Every documented key must be present: a file that only says
     # ``{"mode": "allow_all"}`` is a truncated or hand-written fragment, not a
     # decision, and must not be able to open the whole docket.
     if not {"mode", "allowed_case_ids", "allow_create_case", "updated_at"} <= set(data):
-        return None
+        return invalid
     mode = data.get("mode")
     if mode not in MODES:
-        return None
+        return invalid
     ids = _parse_case_ids(data.get("allowed_case_ids"))
     if ids is None:
-        return None
+        return invalid
     if not isinstance(data.get("allow_create_case"), bool):
-        return None
+        return invalid
     allow_create = data["allow_create_case"] is True
     if mode == ALLOWLIST and not ids:
         # An empty allowlist is the same decision as deny_all; normalising keeps
         # every message and every test on one shape.
         mode = DENY_ALL
     updated_at = data.get("updated_at")
+    if not isinstance(updated_at, str):
+        return invalid
     return AccessPolicy(
         mode=mode,
         allowed_case_ids=ids if mode != DENY_ALL else (),
         allow_create_case=allow_create and mode != DENY_ALL,
-        updated_at=updated_at if isinstance(updated_at, str) else "",
+        updated_at=updated_at,
         source=SOURCE_POLICY_FILE,
     )
 
@@ -199,7 +198,6 @@ def _env_policy(env: Mapping[str, str]) -> AccessPolicy | None:
     """Resolve the environment override, keeping the stricter of the two settings."""
     mode_raw = (env.get(ACCESS_MODE_ENV) or "").strip()
     cases_raw = (env.get(ALLOWED_CASES_ENV) or "").strip()
-    candidate: AccessPolicy | None = None
     if mode_raw:
         if mode_raw not in MODES:
             raise WorkbenchError(
@@ -207,22 +205,15 @@ def _env_policy(env: Mapping[str, str]) -> AccessPolicy | None:
                 f"{ACCESS_MODE_ENV} 只支持 {' / '.join(MODES)}，收到：{mode_raw}",
                 {"env": ACCESS_MODE_ENV, "value": mode_raw},
             )
-        candidate = AccessPolicy(mode=mode_raw, source=SOURCE_ENV)
-    if cases_raw:
-        ids = _parse_env_case_ids(cases_raw)
-        if ids:
-            narrowed = AccessPolicy(mode=ALLOWLIST, allowed_case_ids=ids, source=SOURCE_ENV)
-            if candidate is None or _STRICTNESS[narrowed.mode] < _STRICTNESS[candidate.mode]:
-                candidate = narrowed
-        elif candidate is None:
-            # A variable that names no case is the same decision as a lock.
-            candidate = AccessPolicy(mode=DENY_ALL, source=SOURCE_ENV)
-    if candidate is not None and candidate.mode == ALLOWLIST and not candidate.allowed_case_ids:
-        # ``LWB_MCP_ACCESS_MODE=allowlist`` without cases is a lock, not an empty
-        # page: normalising here keeps one shape for every "nothing is open"
-        # decision, so ``list_cases`` refuses instead of returning an empty list.
-        candidate = AccessPolicy(mode=DENY_ALL, source=candidate.source)
-    return candidate
+    if not mode_raw and not cases_raw:
+        return None
+    ids = _parse_env_case_ids(cases_raw)
+    if mode_raw == DENY_ALL:
+        return AccessPolicy(mode=DENY_ALL, source=SOURCE_ENV)
+    if ids:
+        return AccessPolicy(mode=ALLOWLIST, allowed_case_ids=ids, source=SOURCE_ENV)
+    mode = ALLOW_ALL if mode_raw == ALLOW_ALL and not cases_raw else DENY_ALL
+    return AccessPolicy(mode=mode, source=SOURCE_ENV)
 
 
 def load_access_policy(path: Path | str | None = None, *,
@@ -242,6 +233,13 @@ def load_access_policy(path: Path | str | None = None, *,
         return env_policy if env_policy is not None else DEFAULT_POLICY
     if env_policy is None:
         return file_policy
+    if env_policy.mode == file_policy.mode == ALLOWLIST:
+        ids = tuple(sorted(set(env_policy.allowed_case_ids) & set(file_policy.allowed_case_ids), key=str))
+        return AccessPolicy(
+            mode=ALLOWLIST if ids else DENY_ALL, allowed_case_ids=ids,
+            allow_create_case=file_policy.allow_create_case if ids else False,
+            updated_at=file_policy.updated_at, source=SOURCE_POLICY_FILE,
+        )
     if _STRICTNESS[env_policy.mode] < _STRICTNESS[file_policy.mode]:
         return env_policy
     return file_policy
@@ -476,6 +474,8 @@ def policy_summary(path: Path | str | None = None) -> dict[str, Any]:
 def describe_policy(policy: AccessPolicy) -> list[str]:
     """Human-readable lines for ``scripts/lwb agent-status``."""
     lines = [f"模式：{policy.mode}（来源：{policy.source}）"]
+    if policy.source == SOURCE_INVALID_CONFIG:
+        lines.append("本机授权文件无法读取或格式无效，请由承办人核对。")
     if policy.mode == ALLOW_ALL:
         lines.append("风险提示：当前对所有案件开放（allow_all）。仅限本机离线模型，"
                      "涉密案卷不得接入云端模型。")
